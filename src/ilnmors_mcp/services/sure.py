@@ -30,9 +30,9 @@ def is_enabled(cfg: AppConfig) -> bool:
     return bool(scfg.get("base_url")) and cfg.has_any_user_for("sure", "token")
 
 
-def _get_user_token(cfg: AppConfig) -> str:
+async def _get_user_token(cfg: AppConfig) -> str:
     email = require_user_email(cfg.server.require_user_header)
-    ucfg = cfg.user_service_cfg(email, "sure")
+    ucfg = await cfg.aget_user_service_cfg(email, "sure")
     token = resolve_secret(ucfg, "token") if ucfg else None
     if not token:
         raise PermissionDeniedError(f"Sure is not configured for user {email}.")
@@ -72,7 +72,7 @@ def register(mcp: Any, cfg: AppConfig, transport: httpx.AsyncBaseTransport | Non
     @mcp.tool()
     async def sure_accounts_summary() -> str:
         """Return financial accounts and balances visible to the logged-in user from Sure (strictly read-only)."""
-        token = _get_user_token(cfg)
+        token = await _get_user_token(cfg)
         headers = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
         try:
             if mode == "rest":
@@ -96,7 +96,7 @@ def register(mcp: Any, cfg: AppConfig, transport: httpx.AsyncBaseTransport | Non
         limit: int = 30,
     ) -> str:
         """Query Sure transactions visible to the logged-in user by date range, category, or merchant (read-only)."""
-        token = _get_user_token(cfg)
+        token = await _get_user_token(cfg)
         headers = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
         lim = max(1, min(limit, 100))
         args: dict[str, Any] = {"per_page": lim}

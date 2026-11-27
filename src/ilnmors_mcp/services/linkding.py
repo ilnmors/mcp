@@ -17,9 +17,9 @@ def is_enabled(cfg: AppConfig) -> bool:
     return bool(scfg.get("base_url")) and cfg.has_any_user_for("linkding", "token")
 
 
-def _get_user_token(cfg: AppConfig) -> str:
+async def _get_user_token(cfg: AppConfig) -> str:
     email = require_user_email(cfg.server.require_user_header)
-    ucfg = cfg.user_service_cfg(email, "linkding")
+    ucfg = await cfg.aget_user_service_cfg(email, "linkding")
     token = resolve_secret(ucfg, "token") if ucfg else None
     if not token:
         raise PermissionDeniedError(f"Linkding is not configured for user {email}.")
@@ -38,7 +38,7 @@ def register(mcp: Any, cfg: AppConfig, transport: httpx.AsyncBaseTransport | Non
         query: str = "", tag: str = "", unread_only: bool = False, limit: int = 15
     ) -> str:
         """Search the logged-in user's Linkding bookmarks (read-only)."""
-        token = _get_user_token(cfg)
+        token = await _get_user_token(cfg)
         q_parts = []
         if query.strip():
             q_parts.append(query.strip())

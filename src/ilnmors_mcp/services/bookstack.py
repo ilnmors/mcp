@@ -21,9 +21,9 @@ def is_enabled(cfg: AppConfig) -> bool:
     )
 
 
-def _get_user_tokens(cfg: AppConfig) -> tuple[str, str]:
+async def _get_user_tokens(cfg: AppConfig) -> tuple[str, str]:
     email = require_user_email(cfg.server.require_user_header)
-    ucfg = cfg.user_service_cfg(email, "bookstack")
+    ucfg = await cfg.aget_user_service_cfg(email, "bookstack")
     token_id = resolve_secret(ucfg, "token_id") if ucfg else None
     token_secret = resolve_secret(ucfg, "token_secret") if ucfg else None
     if not token_id or not token_secret:
@@ -41,7 +41,7 @@ def register(mcp: Any, cfg: AppConfig, transport: httpx.AsyncBaseTransport | Non
     @mcp.tool()
     async def bookstack_search(query: str, count: int = 10) -> str:
         """Search BookStack books, chapters, and pages visible to the logged-in user (read-only)."""
-        token_id, token_secret = _get_user_tokens(cfg)
+        token_id, token_secret = await _get_user_tokens(cfg)
         headers = {"Authorization": f"Token {token_id}:{token_secret}"}
         try:
             async with make_async_client(
@@ -68,7 +68,7 @@ def register(mcp: Any, cfg: AppConfig, transport: httpx.AsyncBaseTransport | Non
     @mcp.tool()
     async def bookstack_get_page(page_id: int) -> str:
         """Read a BookStack page visible to the logged-in user by numeric ID (read-only)."""
-        token_id, token_secret = _get_user_tokens(cfg)
+        token_id, token_secret = await _get_user_tokens(cfg)
         headers = {"Authorization": f"Token {token_id}:{token_secret}"}
         try:
             async with make_async_client(

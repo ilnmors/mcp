@@ -24,11 +24,12 @@ def make_async_client(
     base_url: str = "",
     headers: dict[str, str] | None = None,
     auth: httpx.Auth | tuple[str, str] | None = None,
+    follow_redirects: bool = True,
     transport: httpx.AsyncBaseTransport | None = None,
 ) -> httpx.AsyncClient:
     kwargs: dict = {
         "timeout": httpx.Timeout(server.http_timeout_seconds),
-        "follow_redirects": True,
+        "follow_redirects": follow_redirects,
         "headers": headers or {},
         "verify": build_ssl_context(server.ca_bundle),
     }

@@ -194,9 +194,9 @@ def is_enabled(cfg: AppConfig) -> bool:
     return bool(scfg.get("base_url")) and cfg.has_any_user_for("oxicloud", "app_password")
 
 
-def _get_user_auth(cfg: AppConfig) -> tuple[str, str]:
+async def _get_user_auth(cfg: AppConfig) -> tuple[str, str]:
     email = require_user_email(cfg.server.require_user_header)
-    ucfg = cfg.user_service_cfg(email, "oxicloud")
+    ucfg = await cfg.aget_user_service_cfg(email, "oxicloud")
     if not ucfg:
         raise PermissionDeniedError(f"OxiCloud is not configured for user {email}.")
     username = str(ucfg.get("username") or "").strip()
@@ -225,7 +225,7 @@ def register(mcp: Any, cfg: AppConfig, transport: httpx.AsyncBaseTransport | Non
         calendar_path: str = "",
     ) -> str:
         """List OxiCloud CalDAV events for the logged-in user between YYYY-MM-DD dates (default: today + 7 days)."""
-        username, password = _get_user_auth(cfg)
+        username, password = await _get_user_auth(cfg)
         today = datetime.now(timezone.utc).date()
         start_ymd = start_date.strip() or today.isoformat()
         end_ymd = end_date.strip() or (today + timedelta(days=7)).isoformat()
@@ -287,7 +287,7 @@ def register(mcp: Any, cfg: AppConfig, transport: httpx.AsyncBaseTransport | Non
     @mcp.tool()
     async def oxicloud_contacts_search(query: str, addressbook_path: str = "") -> str:
         """Search OxiCloud CardDAV contacts for the logged-in user by name, email, phone, or org."""
-        username, password = _get_user_auth(cfg)
+        username, password = await _get_user_auth(cfg)
         q = query.strip().lower()
         report_xml = """<?xml version="1.0" encoding="utf-8" ?>
 <card:addressbook-query xmlns:d="DAV:" xmlns:card="urn:ietf:params:xml:ns:carddav">
@@ -346,7 +346,7 @@ def register(mcp: Any, cfg: AppConfig, transport: httpx.AsyncBaseTransport | Non
     @mcp.tool()
     async def oxicloud_files_list(path: str = "") -> str:
         """List files and folders in the logged-in user's OxiCloud WebDAV drive (read-only)."""
-        username, password = _get_user_auth(cfg)
+        username, password = await _get_user_auth(cfg)
         rel = _safe_rel_path(path)
         target = f"{webdav_root}/{quote(rel, safe='/')}" if rel else f"{webdav_root}/"
         body = """<?xml version="1.0" encoding="utf-8" ?>
@@ -388,7 +388,7 @@ def register(mcp: Any, cfg: AppConfig, transport: httpx.AsyncBaseTransport | Non
     @mcp.tool()
     async def oxicloud_files_read_text(path: str, limit_chars: int = 6000) -> str:
         """Read a small plain-text/Markdown/JSON/YAML file from the logged-in user's OxiCloud WebDAV drive."""
-        username, password = _get_user_auth(cfg)
+        username, password = await _get_user_auth(cfg)
         rel = _safe_rel_path(path)
         if not rel:
             return "Error: file path is required."

@@ -18,10 +18,10 @@ def is_enabled(cfg: AppConfig) -> bool:
     return bool(scfg.get("base_url")) and cfg.has_any_user_for("forgejo", "token")
 
 
-def _get_admin_user_token(cfg: AppConfig) -> str:
+async def _get_admin_user_token(cfg: AppConfig) -> str:
     require_admin()
     email = require_user_email(cfg.server.require_user_header)
-    ucfg = cfg.user_service_cfg(email, "forgejo")
+    ucfg = await cfg.aget_user_service_cfg(email, "forgejo")
     token = resolve_secret(ucfg, "token") if ucfg else None
     if not token:
         raise PermissionDeniedError(f"Forgejo is not configured for user {email}.")
@@ -38,7 +38,7 @@ def register(mcp: Any, cfg: AppConfig, transport: httpx.AsyncBaseTransport | Non
     @mcp.tool()
     async def forgejo_repos_list(limit: int = 30) -> str:
         """List Forgejo repositories visible to the logged-in admin user (admin-only, read-only)."""
-        token = _get_admin_user_token(cfg)
+        token = await _get_admin_user_token(cfg)
         headers = {"Authorization": f"token {token}", "Accept": "application/json"}
         try:
             async with make_async_client(
@@ -66,7 +66,7 @@ def register(mcp: Any, cfg: AppConfig, transport: httpx.AsyncBaseTransport | Non
     @mcp.tool()
     async def forgejo_issues_list(owner: str, repo: str, state: str = "open", limit: int = 20) -> str:
         """List issues/PRs in a Forgejo repository (admin-only, read-only)."""
-        token = _get_admin_user_token(cfg)
+        token = await _get_admin_user_token(cfg)
         headers = {"Authorization": f"token {token}", "Accept": "application/json"}
         try:
             async with make_async_client(
@@ -94,7 +94,7 @@ def register(mcp: Any, cfg: AppConfig, transport: httpx.AsyncBaseTransport | Non
     @mcp.tool()
     async def forgejo_commits_recent(owner: str, repo: str, limit: int = 10) -> str:
         """List recent commits in a Forgejo repository (admin-only, read-only)."""
-        token = _get_admin_user_token(cfg)
+        token = await _get_admin_user_token(cfg)
         headers = {"Authorization": f"token {token}", "Accept": "application/json"}
         try:
             async with make_async_client(

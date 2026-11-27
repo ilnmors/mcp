@@ -17,9 +17,9 @@ def is_enabled(cfg: AppConfig) -> bool:
     return bool(scfg.get("base_url")) and cfg.has_any_user_for("immich", "api_key")
 
 
-def _get_user_key(cfg: AppConfig) -> str:
+async def _get_user_key(cfg: AppConfig) -> str:
     email = require_user_email(cfg.server.require_user_header)
-    ucfg = cfg.user_service_cfg(email, "immich")
+    ucfg = await cfg.aget_user_service_cfg(email, "immich")
     key = resolve_secret(ucfg, "api_key") if ucfg else None
     if not key:
         raise PermissionDeniedError(f"Immich is not configured for user {email}.")
@@ -36,7 +36,7 @@ def register(mcp: Any, cfg: AppConfig, transport: httpx.AsyncBaseTransport | Non
     @mcp.tool()
     async def immich_search_smart(query: str, size: int = 12) -> str:
         """Semantic CLIP search across the logged-in user's Immich photos/videos (read-only)."""
-        api_key = _get_user_key(cfg)
+        api_key = await _get_user_key(cfg)
         try:
             async with make_async_client(
                 cfg.server,
@@ -68,7 +68,7 @@ def register(mcp: Any, cfg: AppConfig, transport: httpx.AsyncBaseTransport | Non
     @mcp.tool()
     async def immich_albums_list() -> str:
         """List the logged-in user's Immich albums (read-only)."""
-        api_key = _get_user_key(cfg)
+        api_key = await _get_user_key(cfg)
         try:
             async with make_async_client(
                 cfg.server,
@@ -97,7 +97,7 @@ def register(mcp: Any, cfg: AppConfig, transport: httpx.AsyncBaseTransport | Non
     @mcp.tool()
     async def immich_statistics() -> str:
         """Return photo/video counts and storage summary for the logged-in user's Immich library (read-only)."""
-        api_key = _get_user_key(cfg)
+        api_key = await _get_user_key(cfg)
         try:
             async with make_async_client(
                 cfg.server,

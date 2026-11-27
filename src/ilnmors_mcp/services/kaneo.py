@@ -56,9 +56,9 @@ def is_enabled(cfg: AppConfig) -> bool:
     return bool(scfg.get("base_url")) and cfg.has_any_user_for("kaneo", "api_key")
 
 
-def _get_user_auth(cfg: AppConfig) -> tuple[str, str]:
+async def _get_user_auth(cfg: AppConfig) -> tuple[str, str]:
     email = require_user_email(cfg.server.require_user_header)
-    ucfg = cfg.user_service_cfg(email, "kaneo")
+    ucfg = await cfg.aget_user_service_cfg(email, "kaneo")
     api_key = resolve_secret(ucfg, "api_key") if ucfg else None
     if not api_key:
         raise PermissionDeniedError(f"Kaneo is not configured for user {email}.")
@@ -76,7 +76,7 @@ def register(mcp: Any, cfg: AppConfig, transport: httpx.AsyncBaseTransport | Non
     @mcp.tool()
     async def kaneo_projects_list(workspace_id: str = "") -> str:
         """List Kaneo projects visible to the logged-in user (read-only)."""
-        api_key, user_ws_id = _get_user_auth(cfg)
+        api_key, user_ws_id = await _get_user_auth(cfg)
         headers = {"Authorization": f"Bearer {api_key}", "x-api-key": api_key}
         try:
             async with make_async_client(
@@ -136,7 +136,7 @@ def register(mcp: Any, cfg: AppConfig, transport: httpx.AsyncBaseTransport | Non
     @mcp.tool()
     async def kaneo_tasks_list(project_id: str, status: str = "") -> str:
         """List tasks in a Kaneo project visible to the logged-in user (read-only)."""
-        api_key, _ = _get_user_auth(cfg)
+        api_key, _ = await _get_user_auth(cfg)
         headers = {"Authorization": f"Bearer {api_key}", "x-api-key": api_key}
         pid = project_id.strip()
         if not pid:
@@ -161,7 +161,7 @@ def register(mcp: Any, cfg: AppConfig, transport: httpx.AsyncBaseTransport | Non
     @mcp.tool()
     async def kaneo_task_get(task_id: str) -> str:
         """Get details for a single Kaneo task visible to the logged-in user (read-only)."""
-        api_key, _ = _get_user_auth(cfg)
+        api_key, _ = await _get_user_auth(cfg)
         headers = {"Authorization": f"Bearer {api_key}", "x-api-key": api_key}
         tid = task_id.strip()
         if not tid:

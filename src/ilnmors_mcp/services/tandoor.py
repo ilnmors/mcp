@@ -27,9 +27,9 @@ def is_enabled(cfg: AppConfig) -> bool:
     return bool(scfg.get("base_url")) and cfg.has_any_user_for("tandoor", "token")
 
 
-def _get_user_token(cfg: AppConfig) -> str:
+async def _get_user_token(cfg: AppConfig) -> str:
     email = require_user_email(cfg.server.require_user_header)
-    ucfg = cfg.user_service_cfg(email, "tandoor")
+    ucfg = await cfg.aget_user_service_cfg(email, "tandoor")
     token = resolve_secret(ucfg, "token") if ucfg else None
     if not token:
         raise PermissionDeniedError(f"Tandoor is not configured for user {email}.")
@@ -46,7 +46,7 @@ def register(mcp: Any, cfg: AppConfig, transport: httpx.AsyncBaseTransport | Non
     @mcp.tool()
     async def tandoor_recipes_search(query: str = "", limit: int = 15) -> str:
         """Search Tandoor recipes visible to the logged-in user by name, ingredient, or keyword (read-only)."""
-        token = _get_user_token(cfg)
+        token = await _get_user_token(cfg)
         headers = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
         params: dict[str, Any] = {"page_size": max(1, min(limit, 30))}
         if query.strip():
@@ -76,7 +76,7 @@ def register(mcp: Any, cfg: AppConfig, transport: httpx.AsyncBaseTransport | Non
     @mcp.tool()
     async def tandoor_recipe_get(recipe_id: int) -> str:
         """Get ingredients and steps for a Tandoor recipe visible to the logged-in user (read-only)."""
-        token = _get_user_token(cfg)
+        token = await _get_user_token(cfg)
         headers = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
         try:
             async with make_async_client(
@@ -116,7 +116,7 @@ def register(mcp: Any, cfg: AppConfig, transport: httpx.AsyncBaseTransport | Non
     @mcp.tool()
     async def tandoor_mealplan_list(from_date: str = "", to_date: str = "") -> str:
         """List Tandoor meal plan entries visible to the logged-in user (default: today + 7 days, read-only)."""
-        token = _get_user_token(cfg)
+        token = await _get_user_token(cfg)
         headers = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
         today = datetime.now(timezone.utc).date()
         params = {
@@ -148,7 +148,7 @@ def register(mcp: Any, cfg: AppConfig, transport: httpx.AsyncBaseTransport | Non
     @mcp.tool()
     async def tandoor_shopping_list(checked: bool = False) -> str:
         """List items currently on the logged-in user's Tandoor shopping list (read-only)."""
-        token = _get_user_token(cfg)
+        token = await _get_user_token(cfg)
         headers = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
         try:
             async with make_async_client(

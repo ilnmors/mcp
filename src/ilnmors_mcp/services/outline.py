@@ -17,9 +17,9 @@ def is_enabled(cfg: AppConfig) -> bool:
     return bool(scfg.get("base_url")) and cfg.has_any_user_for("outline", "token")
 
 
-def _get_user_token(cfg: AppConfig) -> str:
+async def _get_user_token(cfg: AppConfig) -> str:
     email = require_user_email(cfg.server.require_user_header)
-    ucfg = cfg.user_service_cfg(email, "outline")
+    ucfg = await cfg.aget_user_service_cfg(email, "outline")
     token = resolve_secret(ucfg, "token") if ucfg else None
     if not token:
         raise PermissionDeniedError(f"Outline is not configured for user {email}.")
@@ -36,7 +36,7 @@ def register(mcp: Any, cfg: AppConfig, transport: httpx.AsyncBaseTransport | Non
     @mcp.tool()
     async def outline_collections_list() -> str:
         """List Outline wiki collections visible to the logged-in user (read-only)."""
-        token = _get_user_token(cfg)
+        token = await _get_user_token(cfg)
         headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
         try:
             async with make_async_client(
@@ -55,7 +55,7 @@ def register(mcp: Any, cfg: AppConfig, transport: httpx.AsyncBaseTransport | Non
     @mcp.tool()
     async def outline_search(query: str, collection_id: str = "", limit: int = 10) -> str:
         """Search Outline documents visible to the logged-in user (read-only)."""
-        token = _get_user_token(cfg)
+        token = await _get_user_token(cfg)
         headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
         payload: dict[str, Any] = {"query": query, "limit": max(1, min(limit, 25))}
         if collection_id:
@@ -85,7 +85,7 @@ def register(mcp: Any, cfg: AppConfig, transport: httpx.AsyncBaseTransport | Non
     @mcp.tool()
     async def outline_get_document(document_id: str) -> str:
         """Fetch an Outline document's Markdown content visible to the logged-in user (read-only)."""
-        token = _get_user_token(cfg)
+        token = await _get_user_token(cfg)
         headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
         doc_id = document_id.strip()
         if not doc_id:
