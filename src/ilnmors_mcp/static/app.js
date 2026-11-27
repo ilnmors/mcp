@@ -195,7 +195,7 @@
         badge.textContent = "Configured";
         meta.textContent = "Last updated: " + formatDate(res.data.updated_at);
         delBtn.disabled = false;
-        setCardStatus("Saved and encrypted.", false);
+        setCardStatus("Saved.", false);
       } else {
         setCardStatus(res.data.error || "Save failed (" + res.status + ")", true);
       }

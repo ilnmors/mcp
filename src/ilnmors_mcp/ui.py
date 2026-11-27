@@ -51,7 +51,7 @@ _INDEX_HTML = """<!DOCTYPE html>
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>ilnmors-mcp — API Key Settings</title>
+  <title>ilnmors-mcp</title>
   <link rel="stylesheet" href="/static/app.css">
 </head>
 <body>
@@ -59,7 +59,6 @@ _INDEX_HTML = """<!DOCTYPE html>
     <div class="topbar-inner">
       <div class="brand">
         <span class="brand-title">ilnmors-mcp</span>
-        <span class="brand-sub">Per-User API Key Management</span>
       </div>
       <div id="user-controls" class="user-controls"></div>
     </div>
@@ -67,20 +66,12 @@ _INDEX_HTML = """<!DOCTYPE html>
   <main class="container">
     <section id="banner" class="banner hidden" role="status" aria-live="polite"></section>
     <section id="login-view" class="card login-card hidden">
-      <h1>Sign in to manage your MCP API keys</h1>
-      <p>
-        Register or rotate your personal read-only API keys for homelab services.
-        Keys are encrypted with AES-256-GCM bound to your account and never displayed again after saving.
-      </p>
+      <h1>ilnmors-mcp</h1>
       <a class="btn btn-primary" href="/auth/login">Sign in with Authelia</a>
     </section>
     <section id="dashboard-view" class="hidden">
       <div class="intro">
-        <h1>Your Service API Keys</h1>
-        <p>
-          Each key is encrypted at rest and used exclusively for your own Open WebUI MCP requests.
-          Changes take effect immediately without restarting the server.
-        </p>
+        <h1>API Keys</h1>
       </div>
       <div id="services-root" class="services-root"></div>
     </section>

@@ -315,9 +315,11 @@ class OidcClient:
         name = str(
             merged.get("name") or merged.get("preferred_username") or email
         ).strip()
-        raw_groups = merged.get("groups")
+        raw_groups = merged.get(self._oidc.groups_claim)
         if isinstance(raw_groups, list):
             groups = tuple(sorted({str(g).strip().lower() for g in raw_groups if str(g).strip()}))
+        elif isinstance(raw_groups, str) and raw_groups.strip():
+            groups = (raw_groups.strip().lower(),)
         else:
             groups = ()
 

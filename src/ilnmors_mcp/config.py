@@ -89,6 +89,7 @@ class OidcConfig:
     client_id: str | None = None
     client_secret: str | None = None
     scopes: tuple[str, ...] = ("openid", "email", "profile", "groups")
+    groups_claim: str = "groups"
     allowed_groups: tuple[str, ...] = ()
     admin_groups: tuple[str, ...] = ("admins",)
     auth_method: str = "client_secret_basic"
@@ -178,7 +179,7 @@ def _parse_str_tuple(raw: Any, default: tuple[str, ...]) -> tuple[str, ...]:
     if raw is None:
         return default
     if isinstance(raw, str):
-        items = [x.strip() for x in raw.split() if x.strip()]
+        items = [x.strip() for x in re.split(r"[,\s]+", raw) if x.strip()]
         return tuple(items) if items else default
     if isinstance(raw, (list, tuple)):
         items = [str(x).strip() for x in raw if str(x).strip()]
@@ -263,6 +264,21 @@ def load_config(path: str | Path | None = None) -> AppConfig:
     auth_method = str(oidc_raw.get("auth_method", "client_secret_basic")).strip().lower()
     if auth_method not in ("client_secret_basic", "client_secret_post"):
         raise ValueError(f"Unsupported oidc.auth_method: {auth_method!r}")
+    groups_claim = (
+        resolve_secret_value(os.environ.get("ILNMORS_MCP_OIDC_GROUPS_CLAIM"))
+        or resolve_secret_value(oidc_raw.get("groups_claim"))
+        or "groups"
+    )
+    allowed_groups_raw = (
+        os.environ.get("ILNMORS_MCP_OIDC_ALLOWED_GROUPS")
+        if os.environ.get("ILNMORS_MCP_OIDC_ALLOWED_GROUPS") is not None
+        else oidc_raw.get("allowed_groups")
+    )
+    admin_groups_raw = (
+        os.environ.get("ILNMORS_MCP_OIDC_ADMIN_GROUPS")
+        if os.environ.get("ILNMORS_MCP_OIDC_ADMIN_GROUPS") is not None
+        else oidc_raw.get("admin_groups")
+    )
     oidc = OidcConfig(
         issuer=issuer,
         client_id=resolve_secret_value(oidc_raw.get("client_id")),
@@ -271,11 +287,12 @@ def load_config(path: str | Path | None = None) -> AppConfig:
         scopes=_parse_str_tuple(
             oidc_raw.get("scopes"), ("openid", "email", "profile", "groups")
         ),
+        groups_claim=groups_claim,
         allowed_groups=tuple(
-            g.lower() for g in _parse_str_tuple(oidc_raw.get("allowed_groups"), ())
+            g.lower() for g in _parse_str_tuple(allowed_groups_raw, ())
         ),
         admin_groups=tuple(
-            g.lower() for g in _parse_str_tuple(oidc_raw.get("admin_groups"), ("admins",))
+            g.lower() for g in _parse_str_tuple(admin_groups_raw, ("admins",))
         ),
         auth_method=auth_method,
         session_ttl_seconds=max(300, int(oidc_raw.get("session_ttl_seconds", 28800))),

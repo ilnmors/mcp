@@ -477,3 +477,21 @@ async def test_oidc_attack_defenses() -> None:
         )
         assert r.status_code == 400
         assert "<script>" not in r.text
+
+
+def test_oidc_group_env_var_overrides(tmp_path, monkeypatch) -> None:
+    from ilnmors_mcp.config import load_config
+
+    cfg_file = tmp_path / "config.yaml"
+    cfg_file.write_text(
+        "oidc:\n  issuer: https://auth.example.com\n  client_id: mcp\n  client_secret: sec\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("ILNMORS_MCP_OIDC_GROUPS_CLAIM", "roles")
+    monkeypatch.setenv("ILNMORS_MCP_OIDC_ALLOWED_GROUPS", "Ops, Staff")
+    monkeypatch.setenv("ILNMORS_MCP_OIDC_ADMIN_GROUPS", "Ops")
+
+    cfg = load_config(cfg_file)
+    assert cfg.oidc.groups_claim == "roles"
+    assert cfg.oidc.allowed_groups == ("ops", "staff")
+    assert cfg.oidc.admin_groups == ("ops",)

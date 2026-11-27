@@ -45,8 +45,11 @@ oidc:
   client_id: "mcp"
   # client_secret_file: "/run/secrets/MCP_OIDC_CLIENT_SECRET"
   scopes: ["openid", "email", "profile", "groups"]
-  # Optional group allowlist; empty allows auto-registration for any OIDC-authenticated user:
+  # Claim name carrying group memberships (also configurable via ILNMORS_MCP_OIDC_GROUPS_CLAIM):
+  groups_claim: "groups"
+  # Optional group allowlist (also configurable via ILNMORS_MCP_OIDC_ALLOWED_GROUPS="admins,users"):
   allowed_groups: ["admins", "users"]
+  # Admin group list (also configurable via ILNMORS_MCP_OIDC_ADMIN_GROUPS="admins"):
   admin_groups: ["admins"]
   auth_method: "client_secret_basic"
   session_ttl_seconds: 28800
