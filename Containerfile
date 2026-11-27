@@ -16,6 +16,6 @@ COPY src ./src
 RUN pip install --no-cache-dir .
 
 USER 1000:1000
-EXPOSE 8090
+EXPOSE 8090 8091
 
 CMD ["ilnmors-mcp"]

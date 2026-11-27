@@ -1,8 +1,9 @@
-"""ASGI server mounting 4 domain Streamable HTTP MCP apps + /healthz."""
+"""ASGI server mounting internal MCP endpoints (:8090) and optional public OIDC Web UI (:8091)."""
 
 from __future__ import annotations
 
 import argparse
+import asyncio
 import contextlib
 import hmac
 import json
@@ -20,8 +21,10 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Mount, Route
 
 from . import __version__
-from .config import AppConfig, load_config
+from .config import AppConfig, load_config, resolve_secret
 from .context import RequestUser, reset_current_user, set_current_user
+from .crypto import MIN_SECRET_KEY_BYTES, KeyRing
+from .oidc import OidcClient
 from .services import (
     bookstack,
     forgejo,
@@ -36,7 +39,8 @@ from .services import (
     sure,
     tandoor,
 )
-
+from .store import CredentialStore, PostgresCredentialStore
+from .ui import build_ui_app
 
 _DOMAIN_ROOTS = frozenset({"/mcp/pim", "/mcp/knowledge", "/mcp/home", "/mcp/ops"})
 
@@ -65,7 +69,6 @@ class AuthAndUserContextMiddleware(BaseHTTPMiddleware):
         if path == "/healthz":
             return await call_next(request)
 
-        # Optional shared bearer token between Open WebUI and ilnmors-mcp
         expected = self.cfg.server.auth_token
         if expected:
             auth_hdr = request.headers.get("authorization", "")
@@ -104,8 +107,8 @@ class AuthAndUserContextMiddleware(BaseHTTPMiddleware):
 
 
 def _new_domain_mcp(name: str) -> FastMCP:
-    # Container listens inside the VM trust boundary (e.g. host.containers.internal:8090),
-    # not directly to untrusted browsers; disable localhost-only Host header restriction.
+    # Internal listener stays inside the VM trust boundary (e.g. host.containers.internal:8090),
+    # never exposed directly to browsers; disable localhost-only Host header restriction.
     return FastMCP(
         name,
         stateless_http=True,
@@ -115,11 +118,17 @@ def _new_domain_mcp(name: str) -> FastMCP:
     )
 
 
-def build_app(
+def build_mcp_app(
     cfg: AppConfig | None = None,
+    *,
+    store: CredentialStore | None = None,
     transport: httpx.AsyncBaseTransport | None = None,
+    manage_store_lifecycle: bool = False,
 ) -> Starlette:
+    """Build the internal MCP ASGI app (/mcp/* + internal /healthz)."""
     cfg = cfg or load_config()
+    if store is not None:
+        cfg = cfg.with_store(store)
 
     pim_mcp = _new_domain_mcp("ilnmors-pim")
     knowledge_mcp = _new_domain_mcp("ilnmors-knowledge")
@@ -167,10 +176,16 @@ def build_app(
 
     @contextlib.asynccontextmanager
     async def lifespan(_app: Starlette):
-        async with contextlib.AsyncExitStack() as stack:
-            for srv in (pim_mcp, knowledge_mcp, home_mcp, ops_mcp):
-                await stack.enter_async_context(srv.session_manager.run())
-            yield
+        if manage_store_lifecycle and cfg.credential_store is not None:
+            await cfg.credential_store.initialize()
+        try:
+            async with contextlib.AsyncExitStack() as stack:
+                for srv in (pim_mcp, knowledge_mcp, home_mcp, ops_mcp):
+                    await stack.enter_async_context(srv.session_manager.run())
+                yield
+        finally:
+            if manage_store_lifecycle and cfg.credential_store is not None:
+                await cfg.credential_store.close()
 
     async def healthz(_request: Request) -> JSONResponse:
         return JSONResponse(
@@ -178,6 +193,7 @@ def build_app(
                 "status": "ok",
                 "version": __version__,
                 "auth_mode": "openwebui-headers" if cfg.server.require_user_header else "local-single-user",
+                "storage_mode": "postgresql" if cfg.has_dynamic_store() else "static",
                 "endpoints": {
                     "/mcp/pim": enabled["pim"],
                     "/mcp/knowledge": enabled["knowledge"],
@@ -200,6 +216,10 @@ def build_app(
     app.add_middleware(AuthAndUserContextMiddleware, cfg=cfg)
     app.add_middleware(TrailingSlashNormalizeMiddleware)
     return app
+
+
+# Backward-compatible alias for v0.1.0 callers & tests.
+build_app = build_mcp_app
 
 
 def summarize_config(cfg: AppConfig) -> dict[str, Any]:
@@ -256,16 +276,16 @@ def summarize_config(cfg: AppConfig) -> dict[str, Any]:
             if (
                 isinstance(entry, dict)
                 and cfg.service_cfg(svc_name).get("base_url")
-                and all(
-                    (entry.get(k) or entry.get(f"{k}_file")) for k in req_keys
-                )
+                and all(resolve_secret(entry, k) for k in req_keys)
             ):
-                # Re-verify resolved secret non-emptiness without exposing values
-                from .config import resolve_secret
-
-                if all(resolve_secret(entry, k) for k in req_keys):
-                    svcs.append(svc_name)
+                svcs.append(svc_name)
         users_summary[email] = svcs
+
+    secret_key_valid = bool(
+        cfg.server.secret_key
+        and len(cfg.server.secret_key.encode("utf-8")) >= MIN_SECRET_KEY_BYTES
+    )
+    ui_enabled = bool(cfg.server.ui_port is not None)
 
     warnings: list[str] = []
     if not cfg.server.auth_token:
@@ -274,18 +294,99 @@ def summarize_config(cfg: AppConfig) -> dict[str, Any]:
         warnings.append(
             "require_user_header is false but default_user is unset; personal services will fail without headers"
         )
+    if cfg.database.is_configured() and not secret_key_valid:
+        warnings.append(
+            f"database is configured but server.secret_key is missing or shorter than {MIN_SECRET_KEY_BYTES} bytes"
+        )
+    if ui_enabled:
+        if cfg.server.ui_port == cfg.server.port:
+            warnings.append("server.ui_port must differ from server.port for physical isolation")
+        if not cfg.database.is_configured():
+            warnings.append("server.ui_port is set but database is not configured")
+        if not cfg.oidc.is_configured():
+            warnings.append("server.ui_port is set but oidc (issuer/client_id/client_secret) is incomplete")
+        if not secret_key_valid:
+            warnings.append(
+                f"server.ui_port is set but server.secret_key is missing or shorter than {MIN_SECRET_KEY_BYTES} bytes"
+            )
+        if not cfg.server.public_url:
+            warnings.append("server.ui_port is set but server.public_url is unset")
+        elif not cfg.server.public_url.lower().startswith("https://"):
+            warnings.append("server.public_url is not https://; __Host- Secure cookies will be disabled")
     if not any(enabled.values()):
         warnings.append("no services are enabled; check services.*.base_url and users.<email> credentials")
 
     return {
         "version": __version__,
         "bind": f"{cfg.server.host}:{cfg.server.port}",
+        "ui_bind": f"{cfg.server.effective_ui_host}:{cfg.server.ui_port}" if ui_enabled else None,
         "auth_mode": "openwebui-headers" if cfg.server.require_user_header else "local-single-user",
+        "storage_mode": "postgresql" if cfg.database.is_configured() else "static",
         "bearer_auth_enabled": bool(cfg.server.auth_token),
+        "oidc_enabled": cfg.oidc.is_configured(),
+        "secret_key_valid": secret_key_valid,
         "endpoints": enabled,
         "users": users_summary,
         "warnings": warnings,
     }
+
+
+async def _serve_dual(
+    cfg: AppConfig,
+    *,
+    mcp_app: Starlette,
+    ui_app: Starlette | None,
+    store: CredentialStore | None,
+) -> None:
+    import signal
+    import uvicorn
+
+    if store is not None:
+        await store.initialize()
+
+    mcp_server = uvicorn.Server(
+        uvicorn.Config(
+            mcp_app,
+            host=cfg.server.host,
+            port=cfg.server.port,
+            log_level="info",
+            server_header=False,
+        )
+    )
+    servers = [mcp_server]
+    if ui_app is not None and cfg.server.ui_port is not None:
+        ui_server = uvicorn.Server(
+            uvicorn.Config(
+                ui_app,
+                host=cfg.server.effective_ui_host,
+                port=cfg.server.ui_port,
+                log_level="info",
+                server_header=False,
+            )
+        )
+        servers.append(ui_server)
+
+    # Coordinate graceful shutdown across both uvicorn listeners on SIGINT/SIGTERM.
+    for srv in servers:
+        srv.install_signal_handlers = lambda: None  # type: ignore[method-assign]
+
+    loop = asyncio.get_running_loop()
+
+    def _request_shutdown() -> None:
+        for srv in servers:
+            srv.should_exit = True
+
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        try:
+            loop.add_signal_handler(sig, _request_shutdown)
+        except NotImplementedError:
+            pass
+
+    try:
+        await asyncio.gather(*(srv.serve() for srv in servers))
+    finally:
+        if store is not None:
+            await store.close()
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -310,15 +411,33 @@ def main(argv: list[str] | None = None) -> None:
         print(json.dumps(summarize_config(cfg), ensure_ascii=False, indent=2))
         return
 
-    import uvicorn
-
     cfg = load_config(args.config)
-    uvicorn.run(
-        build_app(cfg),
-        host=cfg.server.host,
-        port=cfg.server.port,
-        log_level="info",
-    )
+    keyring: KeyRing | None = None
+    store: CredentialStore | None = None
+    ui_app: Starlette | None = None
+
+    if cfg.database.is_configured():
+        if not cfg.server.secret_key:
+            print("Error: server.secret_key is required when database is configured.", file=sys.stderr)
+            raise SystemExit(1)
+        keyring = KeyRing(cfg.server.secret_key)
+        store = PostgresCredentialStore(cfg.database, keyring)
+
+    if cfg.server.ui_port is not None:
+        if cfg.server.ui_port == cfg.server.port:
+            print("Error: server.ui_port must differ from server.port.", file=sys.stderr)
+            raise SystemExit(1)
+        if store is None or keyring is None:
+            print("Error: database and server.secret_key are required when server.ui_port is enabled.", file=sys.stderr)
+            raise SystemExit(1)
+        if not cfg.oidc.is_configured():
+            print("Error: oidc configuration is required when server.ui_port is enabled.", file=sys.stderr)
+            raise SystemExit(1)
+        oidc_client = OidcClient(cfg.oidc, cfg.server, keyring)
+        ui_app = build_ui_app(cfg, store=store, keyring=keyring, oidc_client=oidc_client)
+
+    mcp_app = build_mcp_app(cfg, store=store, manage_store_lifecycle=False)
+    asyncio.run(_serve_dual(cfg, mcp_app=mcp_app, ui_app=ui_app, store=store))
 
 
 if __name__ == "__main__":

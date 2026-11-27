@@ -1,132 +1,105 @@
-# Example configuration for ilnmors-mcp (12 homelab services).
+# Example configuration for ilnmors-mcp v0.2.0 (12 homelab services + OIDC + PostgreSQL).
 # Keep real tokens and passwords in separate secret files or environment variables;
 # never commit a populated config.yaml to Git.
 #
-# Security rule: EVERY authenticated app (10/12) requires per-user credentials under `users.<email>`.
-# There is ZERO cross-user or shared-key fallback so each app's own ACL (user <-> user AND
-# admin <-> user) is always preserved. Only internal keyless observability backends
-# (Prometheus, Loki on admin-only /mcp/ops) have no per-user API key.
-#
 # Secret resolution rules for any string field ending in `_file` or using `${ENV_VAR}`:
-#   - `token_file: /run/secrets/outline_il_token` reads the file contents (stripped).
-#   - `token: "${OUTLINE_IL_TOKEN}"` expands the environment variable.
-# Services whose required credentials are missing are automatically skipped at startup.
+#   - `secret_key_file: /run/secrets/MCP_SECRET_KEY` reads the file contents (stripped).
+#   - `secret_key: "${ILNMORS_MCP_SECRET_KEY}"` expands the environment variable.
 
 server:
+  # Internal-only MCP listener (/mcp/* + detailed /healthz) for Open WebUI:
   host: "127.0.0.1"
   port: 8090
-  # Shared bearer token between Open WebUI (or local curl) and ilnmors-mcp:
-  # auth_token_file: "/run/secrets/mcp_auth_token"
+  # Physically separate Web UI listener (/, /auth/*, /api/*, /static/*, minimal /healthz).
+  # Reverse-proxied publicly by Caddy; mounts zero /mcp/* routes. Omit or set null to disable UI.
+  # ui_host: "127.0.0.1"
+  ui_port: 8091
+  # Public base URL for the OIDC self-service key management UI (used for redirect_uri and Origin checks):
+  public_url: "https://mcp.example.com"
+  # Shared bearer token between Open WebUI and ilnmors-mcp (/mcp/*):
   auth_token: "${ILNMORS_MCP_AUTH_TOKEN}"
+  # Single master secret (>= 32 bytes; HKDF-SHA256 derives credential AES-256-GCM, session, OIDC state, and CSRF keys):
+  secret_key: "${ILNMORS_MCP_SECRET_KEY}"
   # Optional internal CA bundle for TLS verification (e.g. step-ca root CA):
-  ca_bundle: "/etc/ssl/ilnmors-mcp/root.crt"
+  ca_bundle: "/etc/ssl/mcp/root.crt"
   default_max_chars: 6000
   http_timeout_seconds: 15.0
   # Set to false + default_user for local single-user testing without Open WebUI headers.
-  # Set to true when Open WebUI forwards X-OpenWebUI-User-Email / Role (production/multi-user).
   require_user_header: true
   # default_user: "il@example.internal"
   # default_role: "admin"
 
-# Explicit mapping from user email (lowercased) to that user's own per-service credentials.
-# Never falls back to another user's credentials (neither admin->user nor userA->userB).
-users:
-  il@example.internal:
-    oxicloud:
-      username: "il"
-      app_password_file: "/run/secrets/oxicloud_il_app_password"
-    kaneo:
-      api_key_file: "/run/secrets/kaneo_il_api_key"
-      # Optional default workspace ID (auto-discovered via /api/workspace if omitted):
-      # workspace_id: ""
-    outline:
-      token_file: "/run/secrets/outline_il_token"
-    bookstack:
-      token_id_file: "/run/secrets/bookstack_il_token_id"
-      token_secret_file: "/run/secrets/bookstack_il_token_secret"
-    linkding:
-      token_file: "/run/secrets/linkding_il_token"
-    immich:
-      api_key_file: "/run/secrets/immich_il_api_key"
-    sure:
-      token_file: "/run/secrets/sure_il_token"
-    tandoor:
-      token_file: "/run/secrets/tandoor_il_token"
-    mastodon:
-      token_file: "/run/secrets/mastodon_il_token"
-    forgejo:
-      token_file: "/run/secrets/forgejo_il_ro_token"
+# PostgreSQL encrypted per-user credential store (optional; if configured, enables dynamic DB keys + web UI):
+database:
+  host: "postgresql.example.internal"
+  port: 5432
+  name: "mcp_db"
+  user: "mcp"
+  # password_file: "/run/secrets/MCP_POSTGRES_PASSWORD"
+  sslmode: "verify-full"
+  sslrootcert: "/etc/ssl/mcp/root.crt"
 
-  family@example.internal:
-    oxicloud:
-      username: "family"
-      app_password_file: "/run/secrets/oxicloud_family_app_password"
-    kaneo:
-      api_key_file: "/run/secrets/kaneo_family_api_key"
-    outline:
-      token_file: "/run/secrets/outline_family_token"
-    bookstack:
-      token_id_file: "/run/secrets/bookstack_family_token_id"
-      token_secret_file: "/run/secrets/bookstack_family_token_secret"
-    linkding:
-      token_file: "/run/secrets/linkding_family_token"
-    immich:
-      api_key_file: "/run/secrets/immich_family_api_key"
-    sure:
-      token_file: "/run/secrets/sure_family_token"
-    tandoor:
-      token_file: "/run/secrets/tandoor_family_token"
-    mastodon:
-      token_file: "/run/secrets/mastodon_family_token"
+# OIDC login for the self-service key management web UI (Authelia, PKCE S256 + JWKS ID-token verification):
+oidc:
+  issuer: "https://auth.example.com"
+  client_id: "mcp"
+  # client_secret_file: "/run/secrets/MCP_OIDC_CLIENT_SECRET"
+  scopes: ["openid", "email", "profile", "groups"]
+  # Optional group allowlist; empty allows auto-registration for any OIDC-authenticated user:
+  allowed_groups: ["admins", "users"]
+  admin_groups: ["admins"]
+  auth_method: "client_secret_basic"
+  session_ttl_seconds: 28800
 
-# Service endpoints and non-secret options only (all user API keys live under `users:`).
+# Optional static per-user credentials (useful for local development/tests without PostgreSQL).
+# When PostgreSQL is enabled, users manage their own keys via the OIDC web UI instead.
+users: {}
+
+# Service endpoints and non-secret options only.
+# When PostgreSQL is enabled, any service with a configured base_url is registered so users
+# can add/rotate keys at runtime without restarting ilnmors-mcp.
 services:
   # --- /mcp/pim ---
   oxicloud:
     base_url: "http://host.containers.internal:8007"
     webdav_max_bytes: 524288
-    # webdav_path: "/webdav"
-    # caldav_path: "/caldav"
-    # carddav_path: "/carddav"
 
   kaneo:
-    base_url: "http://host.containers.internal:8010"
+    base_url: "http://host.containers.internal:8006"
 
   # --- /mcp/knowledge ---
   outline:
-    base_url: "http://host.containers.internal:8004"
+    base_url: "http://host.containers.internal:3004"
 
   bookstack:
-    base_url: "http://host.containers.internal:8005"
+    base_url: "http://host.containers.internal:8004"
 
   linkding:
-    base_url: "http://host.containers.internal:8006"
+    base_url: "http://host.containers.internal:9090"
 
   immich:
     base_url: "http://host.containers.internal:2283"
 
   # --- /mcp/home ---
   sure:
-    base_url: "http://host.containers.internal:8008"
-    # Mode: "mcp" (proxies read-only tools from Sure's POST /mcp) or "rest"
+    base_url: "http://host.containers.internal:3006"
     mode: "mcp"
 
   tandoor:
-    base_url: "http://host.containers.internal:8009"
+    base_url: "http://host.containers.internal:8003"
 
   mastodon:
-    base_url: "http://host.containers.internal:8011"
+    base_url: "http://host.containers.internal:3002"
 
   # --- /mcp/ops (admin role enforced by server) ---
   forgejo:
-    base_url: "http://host.containers.internal:3000"
+    base_url: "http://host.containers.internal:3001"
 
   prometheus:
     base_url: "https://prometheus.example.internal"
 
   loki:
     base_url: "https://loki.example.internal"
-    # Streams permanently excluded from LogQL queries (openwebui & quartermaster are always enforced):
     excluded_units:
       - "openwebui"
       - "quartermaster"
