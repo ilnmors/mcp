@@ -273,9 +273,13 @@ async def test_ui_physical_isolation_headers_static_and_minimal_healthz() -> Non
         assert idx.headers["referrer-policy"] == "no-referrer"
         assert idx.headers["cache-control"] == "no-store"
 
-        # 4. Static assets work and traversal is blocked
+        # 4. Static assets + favicon work and traversal is blocked
         assert (await client.get("/static/app.css")).status_code == 200
         assert (await client.get("/static/app.js")).status_code == 200
+        fav1 = await client.get("/static/favicon.svg")
+        fav2 = await client.get("/favicon.ico")
+        assert fav1.status_code == 200 and fav1.headers["content-type"] == "image/svg+xml"
+        assert fav2.status_code == 200 and fav2.headers["content-type"] == "image/svg+xml"
         assert (await client.get("/static/../config.py")).status_code == 404
         assert (await client.get("/static/unknown.js")).status_code == 404
 

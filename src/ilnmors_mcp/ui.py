@@ -44,6 +44,7 @@ _CSP_HEADER = (
 _STATIC_FILES: dict[str, tuple[str, str]] = {
     "app.css": ("text/css; charset=utf-8", "app.css"),
     "app.js": ("application/javascript; charset=utf-8", "app.js"),
+    "favicon.svg": ("image/svg+xml", "favicon.svg"),
 }
 
 _INDEX_HTML = """<!DOCTYPE html>
@@ -52,26 +53,33 @@ _INDEX_HTML = """<!DOCTYPE html>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>ilnmors-mcp</title>
+  <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
   <link rel="stylesheet" href="/static/app.css">
 </head>
 <body>
   <header class="topbar">
     <div class="topbar-inner">
-      <div class="brand">
+      <a class="brand" href="/">
+        <img class="brand-icon" src="/static/favicon.svg" alt="" width="24" height="24">
         <span class="brand-title">ilnmors-mcp</span>
-      </div>
+      </a>
       <div id="user-controls" class="user-controls"></div>
     </div>
   </header>
   <main class="container">
     <section id="banner" class="banner hidden" role="status" aria-live="polite"></section>
     <section id="login-view" class="card login-card hidden">
+      <img class="login-icon" src="/static/favicon.svg" alt="" width="48" height="48">
       <h1>ilnmors-mcp</h1>
-      <a class="btn btn-primary" href="/auth/login">Sign in with Authelia</a>
+      <a class="btn btn-primary btn-block" href="/auth/login">Sign in with Authelia</a>
     </section>
     <section id="dashboard-view" class="hidden">
-      <div class="intro">
-        <h1>API Keys</h1>
+      <div class="dash-head">
+        <div class="dash-title-row">
+          <h1>API Keys</h1>
+          <span id="summary-pill" class="summary-pill"></span>
+        </div>
+        <div id="domain-tabs" class="domain-tabs" role="tablist" aria-label="Filter by domain"></div>
       </div>
       <div id="services-root" class="services-root"></div>
     </section>
@@ -87,14 +95,16 @@ _AUTH_ERROR_HTML = """<!DOCTYPE html>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Sign-in Error — ilnmors-mcp</title>
+  <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
   <link rel="stylesheet" href="/static/app.css">
 </head>
 <body>
   <main class="container">
     <section class="card login-card">
-      <h1>Authentication could not be completed</h1>
-      <p>The OIDC sign-in session expired or failed verification. Please try signing in again.</p>
-      <a class="btn btn-primary" href="/auth/login">Retry Sign in</a>
+      <img class="login-icon" src="/static/favicon.svg" alt="" width="48" height="48">
+      <h1>Sign-in failed</h1>
+      <p class="error-note">Session expired or verification failed.</p>
+      <a class="btn btn-primary btn-block" href="/auth/login">Try again</a>
     </section>
   </main>
 </body>
@@ -143,7 +153,7 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         response.headers["Permissions-Policy"] = (
             "camera=(), microphone=(), geolocation=(), payment=()"
         )
-        if request.url.path.startswith("/static/"):
+        if request.url.path.startswith("/static/") or request.url.path == "/favicon.ico":
             response.headers.setdefault("Cache-Control", "public, max-age=300")
         else:
             response.headers["Cache-Control"] = "no-store"
@@ -264,6 +274,10 @@ def build_ui_app(
 
     async def index(_request: Request) -> HTMLResponse:
         return HTMLResponse(_INDEX_HTML)
+
+    async def favicon(_request: Request) -> Response:
+        ctype, content = static_cache["favicon.svg"]
+        return Response(content=content, media_type=ctype)
 
     async def static_asset(request: Request) -> Response:
         name = request.path_params.get("name", "")
@@ -497,6 +511,7 @@ def build_ui_app(
         routes=[
             Route("/healthz", healthz, methods=["GET"]),
             Route("/", index, methods=["GET"]),
+            Route("/favicon.ico", favicon, methods=["GET"]),
             Route("/static/{name}", static_asset, methods=["GET"]),
             Route("/auth/login", auth_login, methods=["GET"]),
             Route("/auth/oidc/callback", auth_callback, methods=["GET"]),

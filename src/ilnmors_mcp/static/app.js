@@ -1,19 +1,30 @@
 "use strict";
 
 (() => {
+  const DOMAIN_ORDER = ["pim", "knowledge", "home", "ops"];
   const DOMAIN_LABELS = {
-    pim: "PIM (/mcp/pim)",
-    knowledge: "Knowledge (/mcp/knowledge)",
-    home: "Home (/mcp/home)",
-    ops: "Ops — Admin Only (/mcp/ops)",
+    pim: "PIM",
+    knowledge: "Knowledge",
+    home: "Home",
+    ops: "Ops",
+  };
+  const DOMAIN_HEADINGS = {
+    pim: "PIM — /mcp/pim",
+    knowledge: "Knowledge — /mcp/knowledge",
+    home: "Home — /mcp/home",
+    ops: "Ops (Admin) — /mcp/ops",
   };
 
   let csrfToken = "";
+  let servicesState = [];
+  let activeDomain = "all";
 
   const bannerEl = document.getElementById("banner");
   const userControlsEl = document.getElementById("user-controls");
   const loginViewEl = document.getElementById("login-view");
   const dashboardViewEl = document.getElementById("dashboard-view");
+  const summaryPillEl = document.getElementById("summary-pill");
+  const domainTabsEl = document.getElementById("domain-tabs");
   const servicesRootEl = document.getElementById("services-root");
 
   function showBanner(msg, kind) {
@@ -53,21 +64,64 @@
     return d.toLocaleString();
   }
 
+  function updateSummaryPill() {
+    const total = servicesState.length;
+    const configured = servicesState.filter((s) => s.configured).length;
+    summaryPillEl.textContent = configured + " / " + total + " configured";
+  }
+
   function renderUserControls(me) {
     clearElement(userControlsEl);
-    const label = document.createElement("span");
-    label.textContent = me.email + (me.is_admin ? " (admin)" : "");
-    userControlsEl.appendChild(label);
+
+    const pill = document.createElement("span");
+    pill.className = "user-pill";
+    const emailSpan = document.createElement("span");
+    emailSpan.textContent = me.email;
+    pill.appendChild(emailSpan);
+
+    if (me.is_admin) {
+      const chip = document.createElement("span");
+      chip.className = "role-chip";
+      chip.textContent = "admin";
+      pill.appendChild(chip);
+    }
+    userControlsEl.appendChild(pill);
 
     const logoutBtn = document.createElement("button");
     logoutBtn.type = "button";
-    logoutBtn.className = "btn";
+    logoutBtn.className = "btn btn-ghost";
     logoutBtn.textContent = "Sign out";
     logoutBtn.addEventListener("click", async () => {
       await apiFetch("/auth/logout", { method: "POST" });
       window.location.reload();
     });
     userControlsEl.appendChild(logoutBtn);
+  }
+
+  function renderDomainTabs() {
+    clearElement(domainTabsEl);
+    const present = new Set(servicesState.map((s) => s.domain));
+    const tabs = [{ id: "all", label: "All" }];
+    for (const d of DOMAIN_ORDER) {
+      if (present.has(d)) {
+        tabs.push({ id: d, label: DOMAIN_LABELS[d] || d });
+      }
+    }
+
+    for (const t of tabs) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.role = "tab";
+      btn.className = "tab-btn" + (activeDomain === t.id ? " active" : "");
+      btn.setAttribute("aria-selected", activeDomain === t.id ? "true" : "false");
+      btn.textContent = t.label;
+      btn.addEventListener("click", () => {
+        activeDomain = t.id;
+        renderDomainTabs();
+        renderServices();
+      });
+      domainTabsEl.appendChild(btn);
+    }
   }
 
   function buildServiceCard(svc) {
@@ -78,17 +132,15 @@
     const head = document.createElement("div");
     head.className = "service-head";
 
-    const titleWrap = document.createElement("div");
     const h2 = document.createElement("h2");
     h2.className = "service-title";
     h2.textContent = svc.label;
-    titleWrap.appendChild(h2);
 
     const badge = document.createElement("span");
     badge.className = "badge " + (svc.configured ? "badge-ok" : "badge-off");
     badge.textContent = svc.configured ? "Configured" : "Not set";
 
-    head.appendChild(titleWrap);
+    head.appendChild(h2);
     head.appendChild(badge);
     card.appendChild(head);
 
@@ -98,10 +150,10 @@
     card.appendChild(desc);
 
     const meta = document.createElement("div");
-    meta.className = "meta";
+    meta.className = "meta" + (svc.configured && svc.updated_at ? "" : " hidden");
     meta.textContent = svc.configured && svc.updated_at
-      ? "Last updated: " + formatDate(svc.updated_at)
-      : "No key stored yet.";
+      ? "Updated " + formatDate(svc.updated_at)
+      : "";
     card.appendChild(meta);
 
     const inputs = {};
@@ -112,7 +164,7 @@
       const label = document.createElement("label");
       const inputId = "fld-" + svc.service + "-" + f.name;
       label.setAttribute("for", inputId);
-      label.textContent = f.label + (f.required ? " *" : "");
+      label.textContent = f.label;
       wrap.appendChild(label);
 
       const input = document.createElement("input");
@@ -122,7 +174,7 @@
       input.autocomplete = f.secret ? "new-password" : "off";
       input.spellcheck = false;
       input.placeholder = svc.configured && f.secret
-        ? "Saved (enter new value to rotate)"
+        ? "Saved (enter new value to replace)"
         : (f.placeholder || "");
       wrap.appendChild(input);
 
@@ -147,13 +199,12 @@
     const testBtn = document.createElement("button");
     testBtn.type = "button";
     testBtn.className = "btn";
-    testBtn.textContent = "Test Connection";
+    testBtn.textContent = "Test";
 
     const delBtn = document.createElement("button");
     delBtn.type = "button";
-    delBtn.className = "btn btn-danger";
+    delBtn.className = "btn btn-danger" + (svc.configured ? "" : " hidden");
     delBtn.textContent = "Delete";
-    delBtn.disabled = !svc.configured;
 
     actions.appendChild(saveBtn);
     actions.appendChild(testBtn);
@@ -188,13 +239,21 @@
       });
       saveBtn.disabled = false;
       if (res.ok) {
-        for (const el of Object.values(inputs)) {
+        svc.configured = true;
+        svc.updated_at = res.data.updated_at;
+        for (const f of svc.fields) {
+          const el = inputs[f.name];
           el.value = "";
+          if (f.secret) {
+            el.placeholder = "Saved (enter new value to replace)";
+          }
         }
         badge.className = "badge badge-ok";
         badge.textContent = "Configured";
-        meta.textContent = "Last updated: " + formatDate(res.data.updated_at);
-        delBtn.disabled = false;
+        meta.textContent = "Updated " + formatDate(svc.updated_at);
+        meta.classList.remove("hidden");
+        delBtn.classList.remove("hidden");
+        updateSummaryPill();
         setCardStatus("Saved.", false);
       } else {
         setCardStatus(res.data.error || "Save failed (" + res.status + ")", true);
@@ -203,7 +262,7 @@
 
     testBtn.addEventListener("click", async () => {
       testBtn.disabled = true;
-      setCardStatus("Testing connection...", false);
+      setCardStatus("Testing...", false);
       const payload = collectPayload();
       const res = await apiFetch("/api/keys/" + encodeURIComponent(svc.service) + "/test", {
         method: "POST",
@@ -211,11 +270,11 @@
       });
       testBtn.disabled = false;
       if (res.ok && res.data.ok) {
-        setCardStatus("Connection OK (HTTP " + res.data.http_status + ").", false);
+        setCardStatus("Connected (HTTP " + res.data.http_status + ").", false);
       } else {
         const st = res.data.status || res.data.error || "failed";
         const code = res.data.http_status ? " (HTTP " + res.data.http_status + ")" : "";
-        setCardStatus("Test failed: " + st + code, true);
+        setCardStatus("Failed: " + st + code, true);
       }
     });
 
@@ -225,13 +284,23 @@
       const res = await apiFetch("/api/keys/" + encodeURIComponent(svc.service), {
         method: "DELETE",
       });
+      delBtn.disabled = false;
       if (res.ok) {
+        svc.configured = false;
+        svc.updated_at = null;
+        for (const f of svc.fields) {
+          if (f.secret) {
+            inputs[f.name].placeholder = f.placeholder || "";
+          }
+        }
         badge.className = "badge badge-off";
         badge.textContent = "Not set";
-        meta.textContent = "No key stored yet.";
+        meta.textContent = "";
+        meta.classList.add("hidden");
+        delBtn.classList.add("hidden");
+        updateSummaryPill();
         setCardStatus("Deleted.", false);
       } else {
-        delBtn.disabled = false;
         setCardStatus(res.data.error || "Delete failed (" + res.status + ")", true);
       }
     });
@@ -239,17 +308,18 @@
     return card;
   }
 
-  function renderServices(services) {
+  function renderServices() {
     clearElement(servicesRootEl);
     const byDomain = new Map();
-    for (const svc of services) {
+    for (const svc of servicesState) {
+      if (activeDomain !== "all" && svc.domain !== activeDomain) continue;
       if (!byDomain.has(svc.domain)) {
         byDomain.set(svc.domain, []);
       }
       byDomain.get(svc.domain).push(svc);
     }
 
-    for (const domain of ["pim", "knowledge", "home", "ops"]) {
+    for (const domain of DOMAIN_ORDER) {
       const list = byDomain.get(domain);
       if (!list || list.length === 0) continue;
 
@@ -258,7 +328,7 @@
 
       const heading = document.createElement("h2");
       heading.className = "domain-heading";
-      heading.textContent = DOMAIN_LABELS[domain] || domain;
+      heading.textContent = DOMAIN_HEADINGS[domain] || domain;
       sec.appendChild(heading);
 
       const grid = document.createElement("div");
@@ -283,10 +353,13 @@
 
     const keysRes = await apiFetch("/api/keys");
     if (!keysRes.ok) {
-      showBanner("Failed to load service list (" + keysRes.status + ").", "err");
+      showBanner("Failed to load services (" + keysRes.status + ").", "err");
       return;
     }
-    renderServices(keysRes.data.services || []);
+    servicesState = keysRes.data.services || [];
+    updateSummaryPill();
+    renderDomainTabs();
+    renderServices();
   }
 
   init().catch(() => {

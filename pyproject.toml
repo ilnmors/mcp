@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ilnmors-mcp"
-version = "0.2.1"
+version = "0.2.2"
 description = "Multi-user, read-first unified homelab MCP gateway with OIDC self-service key management"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -33,7 +33,7 @@ ilnmors-mcp = "ilnmors_mcp.server:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-ilnmors_mcp = ["static/*.css", "static/*.js"]
+ilnmors_mcp = ["static/*.css", "static/*.js", "static/*.svg"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
