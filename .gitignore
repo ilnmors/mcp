@@ -1,0 +1,16 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+.pytest_cache/
+dist/
+build/
+config.yaml
+config.local.yaml
+*.secret
+*.key
+*.pem
+AGENT.md
+AGENTS.md
+CLAUDE.md
+GEMINI.md
