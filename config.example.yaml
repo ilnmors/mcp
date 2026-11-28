@@ -103,6 +103,7 @@ services:
 
   loki:
     base_url: "https://loki.example.internal"
+    tenant: "example.internal"
     excluded_units:
       - "openwebui"
       - "quartermaster"

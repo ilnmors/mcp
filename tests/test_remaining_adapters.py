@@ -124,6 +124,7 @@ def _all_mock_handler(request: httpx.Request) -> httpx.Response:
 
     if "loki.local" in url and path == "/loki/api/v1/query_range":
         q = request.url.params.get("query", "")
+        assert request.headers.get("x-scope-orgid") == "ilnmors.internal"
         assert 'unit!~"(?i).*openwebui.*"' in q
         assert 'service_name!~"(?i).*quartermaster.*"' in q
         return httpx.Response(
@@ -165,7 +166,7 @@ def _make_full_cfg(sure_mode: str = "mcp") -> AppConfig:
             "forgejo": {"base_url": "http://forgejo.local"},
             "prometheus": {"base_url": "http://prometheus.local"},
             # Intentionally omit openwebui/quartermaster to verify hardcoded defaults are ALWAYS merged in
-            "loki": {"base_url": "http://loki.local", "excluded_units": ["vaultwarden"]},
+            "loki": {"base_url": "http://loki.local", "tenant": "ilnmors.internal", "excluded_units": ["vaultwarden"]},
         },
     )
 

@@ -27,6 +27,8 @@ def register(mcp: Any, cfg: AppConfig, transport: httpx.AsyncBaseTransport | Non
 
     scfg = cfg.service_cfg("loki")
     base_url = str(scfg["base_url"]).rstrip("/")
+    tenant = str(scfg.get("tenant") or "").strip()
+    headers = {"X-Scope-OrgID": tenant} if tenant else {}
     configured_excluded = [
         str(x).strip().lower()
         for x in (scfg.get("excluded_units") or [])
@@ -71,7 +73,7 @@ def register(mcp: Any, cfg: AppConfig, transport: httpx.AsyncBaseTransport | Non
         now_ns = int(time.time() * 1e9)
         start_ns = now_ns - max(1, min(minutes, 1440)) * 60 * 1_000_000_000
         try:
-            async with make_async_client(cfg.server, base_url=base_url, transport=transport) as client:
+            async with make_async_client(cfg.server, base_url=base_url, headers=headers, transport=transport) as client:
                 resp = await client.get(
                     "/loki/api/v1/query_range",
                     params={
