@@ -84,22 +84,27 @@ END:VCARD</card:address-data></d:prop></d:propstat></d:response>
             return httpx.Response(
                 200,
                 json={
-                    "columns": [
-                        {
-                            "id": "todo",
-                            "name": "to-do",
-                            "tasks": [
-                                {"id": "t1", "number": 1, "title": "Verify OxiCloud DAV", "status": "to-do", "priority": "high"}
-                            ],
-                        },
-                        {
-                            "id": "done",
-                            "name": "done",
-                            "tasks": [
-                                {"id": "t2", "number": 2, "title": "Write README", "status": "done", "priority": "medium"}
-                            ],
-                        },
-                    ]
+                    "data": {
+                        "id": "proj-1",
+                        "name": "MCP Gateway",
+                        "columns": [
+                            {
+                                "id": "todo",
+                                "name": "to-do",
+                                "tasks": [
+                                    {"id": "t1", "number": 1, "title": "Verify OxiCloud DAV", "status": "to-do", "priority": "high"}
+                                ],
+                            },
+                            {
+                                "id": "done",
+                                "name": "done",
+                                "tasks": [
+                                    {"id": "t2", "number": 2, "title": "Write README", "status": "done", "priority": "medium"}
+                                ],
+                            },
+                        ],
+                    },
+                    "pagination": {"total": 2, "page": 1, "pageSize": 50},
                 },
             )
         if method == "GET" and path == "/api/task/t1":

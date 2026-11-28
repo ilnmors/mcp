@@ -16,6 +16,9 @@ from ..limits import format_json, sanitize_error
 def _normalize_tasks(payload: Any) -> list[dict[str, Any]]:
     """Normalize Kaneo board responses ({columns: [{name, tasks: [...]}]}) or flat lists."""
     items: list[dict[str, Any]] = []
+    # Kaneo wraps the board as {data: {columns: [...]}, pagination: {...}}.
+    if isinstance(payload, dict) and isinstance(payload.get("data"), (dict, list)):
+        payload = payload["data"]
     if isinstance(payload, list):
         raw_tasks = payload
     elif isinstance(payload, dict):
