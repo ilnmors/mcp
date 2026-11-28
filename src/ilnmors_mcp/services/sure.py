@@ -39,6 +39,11 @@ async def _get_user_token(cfg: AppConfig) -> str:
     return token
 
 
+def _rest_headers(token: str) -> dict[str, str]:
+    """Sure's REST API authenticates API keys with X-Api-Key, not Bearer."""
+    return {"X-Api-Key": token, "Accept": "application/json"}
+
+
 def register(mcp: Any, cfg: AppConfig, transport: httpx.AsyncBaseTransport | None = None) -> bool:
     if not is_enabled(cfg):
         return False
@@ -73,11 +78,10 @@ def register(mcp: Any, cfg: AppConfig, transport: httpx.AsyncBaseTransport | Non
     async def sure_accounts_summary() -> str:
         """Return financial accounts and balances visible to the logged-in user from Sure (strictly read-only)."""
         token = await _get_user_token(cfg)
-        headers = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
         try:
             if mode == "rest":
                 async with make_async_client(
-                    cfg.server, base_url=base_url, headers=headers, transport=transport
+                    cfg.server, base_url=base_url, headers=_rest_headers(token), transport=transport
                 ) as client:
                     resp = await client.get("/api/v1/accounts")
                     resp.raise_for_status()
@@ -97,7 +101,6 @@ def register(mcp: Any, cfg: AppConfig, transport: httpx.AsyncBaseTransport | Non
     ) -> str:
         """Query Sure transactions visible to the logged-in user by date range, category, or merchant (read-only)."""
         token = await _get_user_token(cfg)
-        headers = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
         lim = max(1, min(limit, 100))
         args: dict[str, Any] = {"per_page": lim}
         if start_date.strip():
@@ -111,7 +114,7 @@ def register(mcp: Any, cfg: AppConfig, transport: httpx.AsyncBaseTransport | Non
         try:
             if mode == "rest":
                 async with make_async_client(
-                    cfg.server, base_url=base_url, headers=headers, transport=transport
+                    cfg.server, base_url=base_url, headers=_rest_headers(token), transport=transport
                 ) as client:
                     resp = await client.get("/api/v1/transactions", params=args)
                     resp.raise_for_status()

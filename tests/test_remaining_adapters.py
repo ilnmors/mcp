@@ -62,7 +62,11 @@ def _all_mock_handler(request: httpx.Request) -> httpx.Response:
             if tname == "list_transactions":
                 return httpx.Response(200, json={"jsonrpc": "2.0", "id": 1, "result": {"transactions": [{"name": "GS25", "amount": 4500}]}})
         if path == "/api/v1/accounts":
+            assert request.headers.get("x-api-key") == "sure-tok"
             return httpx.Response(200, json={"accounts": [{"name": "REST Checking"}]})
+        if path == "/api/v1/transactions":
+            assert request.headers.get("x-api-key") == "sure-tok"
+            return httpx.Response(200, json={"transactions": [{"name": "REST GS25", "amount": 4500}]})
 
     if "tandoor.local" in url:
         if path == "/api/recipe/":
@@ -221,6 +225,7 @@ def test_home_adapters_all() -> None:
     app_rest = build_app(_make_full_cfg("rest"), transport=httpx.MockTransport(_all_mock_handler))
     with TestClient(app_rest) as client:
         assert "REST Checking" in _call(client, "/mcp/home", "sure_accounts_summary", {})
+        assert "REST GS25" in _call(client, "/mcp/home", "sure_transactions_query", {"search": "GS25"})
 
 
 def test_ops_adapters_all() -> None:
