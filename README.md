@@ -1,11 +1,11 @@
 # ilnmors-mcp
 
-Unified, read-first homelab MCP (Model Context Protocol, Streamable HTTP) gateway with **Authelia OIDC login**, **PostgreSQL encrypted per-user credential storage**, and a **self-service web UI** served on a physically separate port so each user manages their own homelab API keys without touching infrastructure secrets.
+Unified, read/write homelab MCP (Model Context Protocol, Streamable HTTP) gateway with **Authelia OIDC login**, **PostgreSQL encrypted per-user credential storage**, and a **self-service web UI** served on a physically separate port so each user manages their own homelab API keys without touching infrastructure secrets.
 
 ## Goals & Scope
 
 - **One lightweight gateway for 12 homelab services**: runs as a single rootless Python process with **two physically isolated HTTP listeners**:
-  - **Internal MCP port (`8090`)**: serves `/mcp/*` and detailed `/healthz` exclusively to Open WebUI inside the VM (`host.containers.internal:8090`). Never proxied to the public internet.
+  - **Internal MCP port (`8090`)**: serves `/mcp/*` and detailed `/healthz` to authorized agents and Open WebUI inside the VM (`host.containers.internal:8090`). Never proxied to the public internet.
   - **Public Web UI port (`8091`)**: serves `/`, `/auth/*`, `/api/*`, `/static/*`, and minimal `/healthz` behind reverse proxy/Caddy (`https://mcp.example.com`). Mounts zero `/mcp/*` routes.
 - **Self-service per-user ACL preservation**: every authenticated app (10/12) requires the requesting user's own API key/token (or OxiCloud DAV App Password). Users add, rotate, test, and delete their own keys directly in the web UI—never handing personal keys to an admin or editing Ansible secrets.
 - **Zero cross-user fallback**: admin↔user and user↔user isolation is strictly enforced on every request. Only internal keyless observability backends (`prometheus`, `loki` on admin-only `/mcp/ops`) have no per-user API key.
@@ -36,8 +36,8 @@ Unified, read-first homelab MCP (Model Context Protocol, Streamable HTTP) gatewa
 
 1. **Internal MCP listener (`server.port`, default `8090`)**:
    - Serves only `/mcp/pim`, `/mcp/knowledge`, `/mcp/home`, `/mcp/ops`, and internal `/healthz`.
-   - Guarded by shared Bearer `auth_token` (`Authorization: Bearer <token>`, constant-time comparison).
-   - Resolves user identity from `X-OpenWebUI-User-Email` / `X-OpenWebUI-User-Role` (production) or `default_user` / `default_role` when `require_user_header: false` (local testing).
+   - Guarded by issued Bearer access keys (`Authorization: Bearer <issued-key>`). The legacy shared `auth_token` remains a trusted-bridge migration path.
+   - Personal access keys bind identity and role to their stored owner and ignore forwarded identity headers. Admin-issued bridge keys accept trusted Open WebUI identity headers. The legacy token keeps its existing bridge/default-user behavior.
    - Non-admin roles always receive `403 Forbidden` on `/mcp/ops`.
 2. **Public Self-Service Web UI listener (`server.ui_port`, e.g. `8091`)**:
    - Mounts zero `/mcp/*` routes (requests to `/mcp/*` always return `404`).
@@ -58,32 +58,40 @@ Unified, read-first homelab MCP (Model Context Protocol, Streamable HTTP) gatewa
 1. **PostgreSQL (`database.*`)** — primary store in production (`user_credentials` table auto-created on startup).
 2. **Static `users:` map in `config.yaml`** — fallback for local development and unit testing when PostgreSQL is not configured.
 
-## Endpoints & Phase 1 Tool Catalog
+## Tool Catalog
 
-| Listener | Endpoint | Access | Service | Credential scope | Read-only tools |
-| --- | --- | --- | --- | --- | --- |
-| `:8090` | `/mcp/pim` | Internal Bearer | **OxiCloud** | **Per-user** (DAV App Password) | `oxicloud_calendar_list`, `oxicloud_contacts_search`, `oxicloud_files_list`, `oxicloud_files_read_text` |
-| `:8090` | `/mcp/pim` | Internal Bearer | **Kaneo** | **Per-user** (API key) | `kaneo_projects_list`, `kaneo_tasks_list`, `kaneo_task_get` |
-| `:8090` | `/mcp/knowledge` | Internal Bearer | **Outline** | **Per-user** (API token) | `outline_collections_list`, `outline_search`, `outline_get_document` |
-| `:8090` | `/mcp/knowledge` | Internal Bearer | **BookStack** | **Per-user** (Token ID/Secret) | `bookstack_search`, `bookstack_get_page` |
-| `:8090` | `/mcp/knowledge` | Internal Bearer | **Linkding** | **Per-user** (API token) | `linkding_search` |
-| `:8090` | `/mcp/knowledge` | Internal Bearer | **Immich** | **Per-user** (API key) | `immich_search_smart`, `immich_albums_list`, `immich_statistics` |
-| `:8090` | `/mcp/home` | Internal Bearer | **Sure Finance** | **Per-user** (RO wrapper token) | `sure_accounts_summary`, `sure_transactions_query` |
-| `:8090` | `/mcp/home` | Internal Bearer | **Tandoor Recipes** | **Per-user** (API token) | `tandoor_recipes_search`, `tandoor_recipe_get`, `tandoor_mealplan_list`, `tandoor_shopping_list` |
-| `:8090` | `/mcp/home` | Internal Bearer | **Mastodon** | **Per-user** (Access token) | `mastodon_search`, `mastodon_bookmarks` |
-| `:8090` | `/mcp/ops` | **Internal Admin** | **Forgejo** | **Per-user** (RO token) | `forgejo_repos_list`, `forgejo_issues_list`, `forgejo_commits_recent` |
-| `:8090` | `/mcp/ops` | **Internal Admin** | **Prometheus** | Keyless (internal URL) | `prometheus_query`, `prometheus_alerts`, `prometheus_targets_down` |
-| `:8090` | `/mcp/ops` | **Internal Admin** | **Loki** | Keyless (internal URL) | `loki_query_errors` |
-| `:8091` | `/`, `/auth/*`, `/api/keys/*` | **OIDC Session** | Self-service UI | Per-user encrypted DB | Manage & test own service API keys |
-| `:8090` / `:8091` | `/healthz` | Internal / Public | — | None | Detailed status on `:8090`; minimal `{"status":"ok"}` on `:8091` |
+Production Quadlet sets `ILNMORS_MCP_COMPACT_TOOLS=1`: each domain initially advertises only `mcp_health_check`, `tools_search`, `service_read`, and `service_write`. Search retrieves exact native schemas on demand; the routers enforce the actual target's read/write classification and caller scopes. Native direct calls are refused in compact mode. Omitting the flag retains the full development catalog. Do not send every native schema to a 32K model at once.
+
+Discovery defaults to names/descriptions for broad queries and includes the argument schema for a single match. Use `offset`/`next_offset` to continue a catalog page, or request `include_schema=true` explicitly. This avoids accumulating full schemas during service-wide checks.
+
+Kaneo is the TODO/Kanban service in **PIM**. Select the PIM connection in the client, search `kaneo`, then search an exact returned name (for example `kaneo_workspaces_list`) to obtain its schema. Invoke that name through `service_read` or `service_write`. `kanoe` and `카네오` are accepted discovery aliases. A file-display tool cannot invoke MCP tools. If the client sends only its built-in tools, reconnect/select PIM; server descriptions cannot add a connection missing from the client's request. Clients using deferred tool loading must expose their own discovery/call mechanism to the model.
+
+See [the registered tool catalog](docs/tools.md) for every tool, its behavior, arguments and read/write classification. The development tree extends discovery, pagination and supported mutations across the existing services; it is not complete coverage of every upstream endpoint.
+
+| Endpoint | Services | Boundary |
+| --- | --- | --- |
+| `/mcp/pim` | OxiCloud, Kaneo | User credentials + key scopes |
+| `/mcp/knowledge` | Outline, BookStack, Linkding, Immich | User credentials + key scopes |
+| `/mcp/home` | Sure, Tandoor, Mastodon | User credentials + key scopes |
+| `/mcp/ops` | Forgejo, Prometheus, Loki | Admin + key scopes |
+
+Each endpoint exposes read-only `mcp_health_check`, checking only services allowed by the caller's domain scopes and role. It reports connectivity and latency without service data or credentials.
+
+### Issued Agent Access Keys
+
+Sign into the self-service UI using OIDC, then issue a named **personal** key for an agent. Choose domain access and explicitly enable writes when needed; new keys default to read access. The full key is shown once. The store retains its digest, identity, scopes, optional expiry and revocation state. Issue/list/revoke routes are `/api/access-keys` and `/api/access-keys/{key_id}` and retain session/Origin/CSRF protections. A PostgreSQL-backed deployment enables the persistent key store; static development configurations without a key store keep legacy authentication.
+
+Read scopes hide mutations and reject direct mutation calls server-side. `write` implies read. Domain restrictions also cover health checks. Admins may issue a **bridge** key for Open WebUI's forwarded user headers; personal keys never trust those headers. Roles are captured at issuance, so revoke/reissue keys after changing an owner's role. Keep the legacy `auth_token` different from every issued key so its migration path cannot bypass key revocation or scopes.
+
+The public listener still has no MCP routes. An external OAuth MCP connection is a separate deployment/authentication change; issuing a key does not expose the internal gateway publicly.
 
 ## Safety & Context Guards
 
 - **Zero cross-user fallback**: all 10 authenticated services resolve strictly for the requesting user; unmapped users are rejected.
 - **Authenticated encryption (AES-256-GCM)**: each DB row uses a random 96-bit nonce and AAD bound to `v1:<user_email>:<service>` so ciphertext cannot be swapped across users or services.
-- **Output truncation**: tool responses are capped (`server.default_max_chars`, default `6000`).
+- **Bounded JSON output**: responses stay valid JSON (`server.default_max_chars`, default `6000`). Large descriptions are shortened before IDs; oversized pages return an explicit error requesting the same page with a smaller limit rather than silently skipping rows.
 - **WebDAV streaming & text guard**: `oxicloud_files_read_text` refuses binary files and streams with a strict `webdav_max_bytes` cap (default `524288` bytes / 512 KiB).
-- **Read-only backend enforcement**: Sure exposes only a read-only tool allowlist; Loki always excludes `openwebui` and `quartermaster` streams.
+- **Permission enforcement**: writes require a write-scoped key and the backend credential's permissions. Loki excludes `openwebui` and `quartermaster` streams on every selector, including free LogQL queries. Sure REST mutations and the legacy MCP read mode use separate adapter paths. Prometheus TSDB mutations additionally require the backend `--web.enable-admin-api` flag.
 
 ## Quick Start (Local Testing)
 
@@ -100,10 +108,14 @@ ILNMORS_MCP_CONFIG=config.yaml .venv/bin/ilnmors-mcp
 
 See [config.example.yaml](config.example.yaml) for full PostgreSQL, OIDC, dual-port, and service options.
 
+## Container Health Check
+
+Use `HealthCmd=ilnmors-mcp-healthcheck` in Quadlet. The quote-free installed command reads the configured internal port and optional UI port, checks local `/healthz` responses with a two-second timeout and a 4096-byte cap, and returns a nonzero exit code on failure without exposing configuration or response data.
+
 ## Container Build
 
 ```sh
-podman build -t ilnmors-mcp:0.2.0 -f Containerfile .
+podman build -t ilnmors-mcp:0.3.0 -f Containerfile .
 ```
 
 ## License

@@ -63,8 +63,93 @@ def truncate_text(text: str, max_chars: int = 6000) -> str:
 
 
 def format_json(data: Any, max_chars: int = 6000) -> str:
-    rendered = json.dumps(data, ensure_ascii=False, indent=2, default=str)
-    return truncate_text(rendered, max_chars=max_chars)
+    """Bound structured output without ever slicing through JSON syntax.
+
+    Compact whitespace and shorten descriptive strings before removing rows, so
+    resource IDs and page cursors survive ordinary large search results.
+    """
+    payload = json.loads(json.dumps(data, ensure_ascii=False, default=str))
+    pretty = json.dumps(payload, ensure_ascii=False, indent=2)
+    if max_chars <= 0 or len(pretty) <= max_chars:
+        return pretty
+    dump = lambda value: json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+    compact = dump(payload)
+    if len(compact) <= max_chars:
+        return compact
+    if not isinstance(payload, dict):
+        payload = {"data": payload}
+    meta = payload.setdefault("_mcp_meta", {})
+    if not isinstance(meta, dict):
+        meta = {}; payload["_mcp_meta"] = meta
+    meta.update(truncated=True, original_chars=len(pretty))
+    protected = {"id", "uid", "url", "href", "path", "resource_path", "etag", "cursor", "next_cursor", "next_offset", "offset", "page", "limit", "total", "count", "has_more", "next", "pagination", "base64", "content_base64", "data_base64", "inputSchema", "outputSchema"}
+    def shorten(value: Any, cap: int) -> None:
+        if isinstance(value, dict):
+            for key, child in list(value.items()):
+                if key == "_mcp_meta" or key in protected:
+                    continue
+                if isinstance(child, str) and len(child) > cap:
+                    value[key] = child[:max(0, cap - 14)] + " [shortened]"
+                else:
+                    shorten(child, cap)
+        elif isinstance(value, list):
+            for child in value:
+                shorten(child, cap)
+    for cap in (2048, 1024, 512, 256, 128, 64, 32):
+        shorten(payload, cap)
+        if len(dump(payload)) <= max_chars:
+            return dump(payload)
+    # Never drop rows while retaining the backend's next cursor: that silently
+    # skips resources. Ask for the same page with a smaller limit instead.
+    # Binary chunks likewise must remain byte-for-byte intact.
+    if any(key in payload for key in ("base64", "content_base64", "data_base64")):
+        payload = {"ok": False, "error": "output_limit", "detail": "Error: request a smaller binary chunk.", "_mcp_meta": {"truncated": True}}
+    else:
+        payload = {"ok": False, "error": "output_limit", "detail": "Error: retry this page with a smaller limit; do not advance its cursor.", "_mcp_meta": {"truncated": True, "retry_same_page": True}}
+    fallback = dump(payload)
+    if len(fallback) <= max_chars:
+        return fallback
+    return '{"truncated":true}' if max_chars >= 18 else "null"
+
+
+def normalize_tool_output(value: str, max_chars: int = 6000, arguments: dict[str, Any] | None = None) -> tuple[str, bool]:
+    """Common JSON envelope while retaining existing successful top-level fields."""
+    text = value.strip()
+    failed = text.startswith(("Error", "Refused", "PermissionDenied"))
+    if failed:
+        status = re.search(r"\b([45]\d\d)\b", text) if ("HTTPStatusError" in text or re.search(r"\bHTTP\s+[45]\d\d", text)) else None
+        code = {"401": "upstream_unauthorized", "403": "upstream_forbidden", "404": "not_found", "409": "conflict", "412": "precondition_failed", "429": "rate_limited"}.get(status.group(1), "upstream_error") if status else "tool_error"
+        # Adapter-authored diagnostics are already secret-redacted and often
+        # explain a conflict/precondition. Replace only raw httpx exceptions,
+        # which include implementation details and credential-bearing URLs.
+        detail = f"Error: upstream service returned HTTP {status.group(1)}." if status and "HTTPStatusError" in text else text
+        if "Timeout" in text or "timed out" in text.lower():
+            code = "upstream_timeout"; detail = "Error: upstream service timed out."
+        if "PermissionDeniedError" in text or "scopes do not permit" in text:
+            code = "forbidden"
+        elif "not configured for user" in text:
+            code = "missing_credentials"
+        result: dict[str, Any] = {"ok": False, "error": code, "detail": truncate_text(detail, 500)}
+        if status:
+            result["status"] = int(status.group(1))
+    else:
+        try:
+            parsed = json.loads(text)
+        except (ValueError, TypeError):
+            parsed = {"detail": value}
+        result = parsed if isinstance(parsed, dict) else {"data": parsed}
+        result.setdefault("ok", not bool(result.get("error")))
+        failed = result.get("ok") is False
+        if result.get("count") == 0:
+            meta = result.setdefault("_mcp_meta", {})
+            if isinstance(meta, dict):
+                meta["empty"] = True
+                meta["filters_supplied"] = bool(arguments and any(arguments.get(k) not in (None, "", [], {}) for k in ("query", "search", "status", "tag", "category", "collection_id", "project_id", "host", "unit")))
+        if isinstance(result.get("_mcp_meta"), dict) and result["_mcp_meta"].get("rows_omitted") and arguments:
+            result["_mcp_meta"]["retry_same_page"] = True
+    rendered = format_json(result, max_chars)
+    final = json.loads(rendered)
+    return rendered, failed or (isinstance(final, dict) and final.get("ok") is False)
 
 
 def is_allowed_text_file(path: str, content_type: str | None = None) -> bool:

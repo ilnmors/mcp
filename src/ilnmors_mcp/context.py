@@ -5,6 +5,9 @@ from __future__ import annotations
 from contextvars import ContextVar
 from dataclasses import dataclass
 
+FULL_SCOPES = frozenset({"read", "write"})
+FULL_DOMAINS = frozenset({"pim", "knowledge", "home", "ops"})
+
 
 @dataclass(frozen=True)
 class RequestUser:
@@ -12,6 +15,14 @@ class RequestUser:
     name: str | None = None
     role: str = "user"
     user_id: str | None = None
+    # Read/write scopes carried by the credential that produced this identity.
+    # Defaults to full scopes so legacy shared-token and header-based callers
+    # keep their existing behavior; issued access keys narrow them.
+    scopes: frozenset[str] = FULL_SCOPES
+    domains: frozenset[str] = FULL_DOMAINS
+    # How the identity was established: "legacy" (shared token / headers),
+    # "api-key-personal" or "api-key-bridge".
+    auth_via: str = "legacy"
 
     @property
     def is_admin(self) -> bool:

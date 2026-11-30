@@ -30,6 +30,71 @@ def _norm(value: str) -> str:
     return value.strip().lower()
 
 
+class PostgresConnMixin:
+    """Shared psycopg 3 async connection handling for PostgreSQL-backed stores.
+
+    Expects `_db_cfg`, `_lock` and `_conn` attributes on the concrete store and
+    provides retry-once-on-reconnect semantics for every operation.
+    """
+
+    _db_cfg: "DatabaseConfig"
+    _lock: asyncio.Lock
+    _conn: "psycopg.AsyncConnection[Any] | None"
+
+    def _connect_kwargs(self) -> dict[str, Any]:
+        if self._db_cfg.dsn:
+            return {
+                "conninfo": self._db_cfg.dsn,
+                "autocommit": True,
+                "connect_timeout": 5,
+                "options": "-c statement_timeout=5000",
+            }
+        kwargs: dict[str, Any] = {
+            "host": self._db_cfg.host,
+            "port": self._db_cfg.port,
+            "dbname": self._db_cfg.name,
+            "user": self._db_cfg.user,
+            "password": self._db_cfg.password,
+            "sslmode": self._db_cfg.sslmode or "verify-full",
+            "autocommit": True,
+            "connect_timeout": 5,
+            "options": "-c statement_timeout=5000",
+        }
+        if self._db_cfg.sslrootcert:
+            kwargs["sslrootcert"] = self._db_cfg.sslrootcert
+        return kwargs
+
+    async def _ensure_conn(self) -> psycopg.AsyncConnection[Any]:
+        if self._conn is not None and not self._conn.closed:
+            return self._conn
+        self._conn = await psycopg.AsyncConnection.connect(**self._connect_kwargs())
+        return self._conn
+
+    async def _reset_conn(self) -> None:
+        if self._conn is not None:
+            try:
+                await self._conn.close()
+            except Exception:
+                pass
+            self._conn = None
+
+    async def _run_with_retry(self, op):
+        async with self._lock:
+            for attempt in range(2):
+                try:
+                    conn = await self._ensure_conn()
+                    return await op(conn)
+                except (psycopg.OperationalError, psycopg.InterfaceError):
+                    await self._reset_conn()
+                    if attempt == 1:
+                        raise
+
+    async def close(self) -> None:
+        """Release underlying connections cleanly."""
+        async with self._lock:
+            await self._reset_conn()
+
+
 class CredentialStore(abc.ABC):
     """Abstract interface for per-user encrypted credential stores."""
 
@@ -117,7 +182,7 @@ class MemoryCredentialStore(CredentialStore):
         return row[0] if row else None
 
 
-class PostgresCredentialStore(CredentialStore):
+class PostgresCredentialStore(PostgresConnMixin, CredentialStore):
     """PostgreSQL encrypted per-user credential store using psycopg 3 AsyncConnection."""
 
     is_dynamic: bool = True
@@ -128,64 +193,12 @@ class PostgresCredentialStore(CredentialStore):
         self._lock = asyncio.Lock()
         self._conn: psycopg.AsyncConnection[Any] | None = None
 
-    def _connect_kwargs(self) -> dict[str, Any]:
-        if self._db_cfg.dsn:
-            return {
-                "conninfo": self._db_cfg.dsn,
-                "autocommit": True,
-                "connect_timeout": 5,
-                "options": "-c statement_timeout=5000",
-            }
-        kwargs: dict[str, Any] = {
-            "host": self._db_cfg.host,
-            "port": self._db_cfg.port,
-            "dbname": self._db_cfg.name,
-            "user": self._db_cfg.user,
-            "password": self._db_cfg.password,
-            "sslmode": self._db_cfg.sslmode or "verify-full",
-            "autocommit": True,
-            "connect_timeout": 5,
-            "options": "-c statement_timeout=5000",
-        }
-        if self._db_cfg.sslrootcert:
-            kwargs["sslrootcert"] = self._db_cfg.sslrootcert
-        return kwargs
-
-    async def _ensure_conn(self) -> psycopg.AsyncConnection[Any]:
-        if self._conn is not None and not self._conn.closed:
-            return self._conn
-        self._conn = await psycopg.AsyncConnection.connect(**self._connect_kwargs())
-        return self._conn
-
-    async def _reset_conn(self) -> None:
-        if self._conn is not None:
-            try:
-                await self._conn.close()
-            except Exception:
-                pass
-            self._conn = None
-
-    async def _run_with_retry(self, op):
-        async with self._lock:
-            for attempt in range(2):
-                try:
-                    conn = await self._ensure_conn()
-                    return await op(conn)
-                except (psycopg.OperationalError, psycopg.InterfaceError):
-                    await self._reset_conn()
-                    if attempt == 1:
-                        raise
-
     async def initialize(self) -> None:
         async def _op(conn: psycopg.AsyncConnection[Any]) -> None:
             async with conn.cursor() as cur:
                 await cur.execute(_SCHEMA_SQL)
 
         await self._run_with_retry(_op)
-
-    async def close(self) -> None:
-        async with self._lock:
-            await self._reset_conn()
 
     async def get(self, user_email: str, service: str) -> dict[str, str] | None:
         email = _norm(user_email)

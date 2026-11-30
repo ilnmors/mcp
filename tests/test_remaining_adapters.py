@@ -57,9 +57,9 @@ def _all_mock_handler(request: httpx.Request) -> httpx.Response:
             assert "text/event-stream" in request.headers.get("accept", "")
             body = json.loads(request.content)
             tname = body["params"]["name"]
-            if tname == "list_accounts":
+            if tname == "get_accounts":
                 return httpx.Response(200, json={"jsonrpc": "2.0", "id": 1, "result": {"accounts": [{"name": "il) KB Checking"}]}})
-            if tname == "list_transactions":
+            if tname == "get_transactions":
                 return httpx.Response(200, json={"jsonrpc": "2.0", "id": 1, "result": {"transactions": [{"name": "GS25", "amount": 4500}]}})
         if path == "/api/v1/accounts":
             assert request.headers.get("x-api-key") == "sure-tok"

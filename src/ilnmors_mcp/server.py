@@ -7,13 +7,17 @@ import asyncio
 import contextlib
 import hmac
 import json
+import os
 import sys
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
 import httpx
 from mcp.server.fastmcp import FastMCP
+from mcp.server.fastmcp.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
+from mcp.types import Tool as MCPTool, ToolAnnotations, CallToolResult, TextContent
 from starlette.applications import Starlette
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
@@ -21,8 +25,23 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Mount, Route
 
 from . import __version__
+from .access_keys import (
+    AccessKeyRecord,
+    AccessKeyStore,
+    PostgresAccessKeyStore,
+    digest_matches,
+    split_presented_key,
+)
 from .config import AppConfig, load_config, resolve_secret
-from .context import RequestUser, reset_current_user, set_current_user
+from .context import (
+    PermissionDeniedError,
+    RequestUser,
+    get_current_user,
+    reset_current_user,
+    set_current_user,
+)
+from .limits import normalize_tool_output, sanitize_error
+from . import health
 from .crypto import MIN_SECRET_KEY_BYTES, KeyRing
 from .oidc import OidcClient
 from .services import (
@@ -57,41 +76,198 @@ class TrailingSlashNormalizeMiddleware:
         await self.app(scope, receive, send)
 
 
-class AuthAndUserContextMiddleware(BaseHTTPMiddleware):
-    """Verify optional shared bearer token, reject non-admins on /mcp/ops, and populate RequestUser."""
+def _mcp_domain(path: str) -> str | None:
+    """Return the MCP domain segment of a request path ('pim', ...) or None."""
+    parts = [part for part in path.split("/") if part]
+    if len(parts) >= 2 and parts[0] == "mcp":
+        return parts[1]
+    return None
 
-    def __init__(self, app, cfg: AppConfig):
+
+def _tool_allowed_for_scopes(scopes: frozenset[str], annotations: ToolAnnotations | None) -> bool:
+    """Server-side read/write enforcement for tool dispatch.
+
+    Keys with the write scope may call every classified tool of their domains;
+    read-only keys may only call tools explicitly annotated readOnlyHint=True.
+    Unclassified tools (no annotations) are never invocable with read scopes.
+    """
+    if "write" in scopes:
+        return True
+    return bool(annotations is not None and annotations.readOnlyHint is True)
+
+
+class ScopedFastMCP(FastMCP):
+    """FastMCP variant that enforces per-request read/write scopes at dispatch time."""
+
+    result_max_chars = 6000
+    compact_catalog = False
+    compact_names = frozenset({"mcp_health_check", "tools_search", "service_read", "service_write"})
+
+    async def list_tools(self) -> list[MCPTool]:
+        tools = await super().list_tools()
+        if self.compact_catalog:
+            tools = [tool for tool in tools if tool.name in self.compact_names]
+        if "write" in get_current_user().scopes:
+            return tools
+        return [
+            tool
+            for tool in tools
+            if tool.annotations is not None and tool.annotations.readOnlyHint is True
+        ]
+
+    async def call_tool(self, name: str, arguments: dict[str, Any]):
+        if self.compact_catalog and name not in self.compact_names:
+            return self._dispatch_error(ToolError("Use tools_search, then service_read or service_write with the discovered tool_name and arguments."))
+        return await self._dispatch(name, arguments)
+
+    def _dispatch_error(self, exc: Exception) -> CallToolResult:
+        rendered, _ = normalize_tool_output("Error: " + sanitize_error(exc), self.result_max_chars)
+        return CallToolResult(content=[TextContent(type="text", text=rendered)], isError=True)
+
+    @staticmethod
+    def _as_call_result(converted) -> CallToolResult:
+        if isinstance(converted, CallToolResult):
+            return converted
+        if isinstance(converted, tuple):
+            content, structured = converted
+            return CallToolResult(content=content, structuredContent=structured, isError=False)
+        return CallToolResult(content=converted, isError=False)
+
+    async def _dispatch(self, name: str, arguments: dict[str, Any]):
+        try:
+            user = get_current_user()
+            tool = self._tool_manager.get_tool(name)
+            if tool is None:
+                raise ToolError(f"Unknown tool: {name}")
+            if not _tool_allowed_for_scopes(user.scopes, tool.annotations):
+                raise PermissionDeniedError("The current access key scopes do not permit calling this tool.")
+            raw = await self._tool_manager.call_tool(name, arguments, context=self.get_context(), convert_result=False)
+        except Exception as exc:
+            return self._dispatch_error(exc)
+        if isinstance(raw, CallToolResult):
+            return raw
+        if isinstance(raw, str):
+            rendered, failed = normalize_tool_output(raw, self.result_max_chars, arguments)
+            if failed:
+                return CallToolResult(content=[TextContent(type="text", text=rendered)], isError=True)
+            return self._as_call_result(tool.fn_metadata.convert_result(rendered))
+        return self._as_call_result(tool.fn_metadata.convert_result(raw))
+
+
+class AuthAndUserContextMiddleware(BaseHTTPMiddleware):
+    """Authenticate bearer credentials (issued access keys or the legacy shared token),
+    enforce domain scope and the /mcp/ops admin boundary, and populate RequestUser."""
+
+    def __init__(self, app, cfg: AppConfig, access_key_store: AccessKeyStore | None = None):
         super().__init__(app)
         self.cfg = cfg
+        self.access_key_store = access_key_store
+
+    async def _touch_last_used(self, record: AccessKeyRecord) -> None:
+        now = datetime.now(timezone.utc)
+        last = record.last_used_at
+        if last is not None and (now - last) < timedelta(seconds=60):
+            return  # best-effort bookkeeping, throttled to one write per minute per key
+        try:
+            await self.access_key_store.touch_last_used(record.key_id)  # type: ignore[union-attr]
+        except Exception:
+            pass  # never fail a request because usage bookkeeping failed
 
     async def dispatch(self, request: Request, call_next) -> Response:
         path = request.url.path
         if path == "/healthz":
             return await call_next(request)
 
-        expected = self.cfg.server.auth_token
-        if expected:
-            auth_hdr = request.headers.get("authorization", "")
-            supplied = auth_hdr[7:].strip() if auth_hdr.lower().startswith("bearer ") else ""
-            if not hmac.compare_digest(supplied, expected):
+        auth_hdr = request.headers.get("authorization", "")
+        supplied = auth_hdr[7:].strip() if auth_hdr.lower().startswith("bearer ") else ""
+
+        key_record: AccessKeyRecord | None = None
+        if supplied and self.access_key_store is not None:
+            parsed = split_presented_key(supplied)
+            if parsed is not None:
+                key_id, presented = parsed
+                record = await self.access_key_store.get(key_id)
+                if (
+                    record is None
+                    or not record.is_active()
+                    or not digest_matches(record, presented)
+                ):
+                    return JSONResponse({"error": "unauthorized"}, status_code=401)
+                key_record = record
+                domain = _mcp_domain(path)
+                if domain is not None and domain not in key_record.domains:
+                    return JSONResponse(
+                        {
+                            "error": (
+                                f"forbidden: the '{domain}' endpoint is not in this "
+                                "access key's domain scope"
+                            )
+                        },
+                        status_code=403,
+                    )
+
+        if key_record is not None:
+            if key_record.kind == "bridge":
+                # Trusted-bridge keys behave like the legacy shared token: identity comes
+                # from forwarded headers, but a real forwarded email is mandatory.
+                email = (request.headers.get("x-openwebui-user-email") or "").strip().lower() or None
+                if email is None:
+                    return JSONResponse(
+                        {
+                            "error": (
+                                "unauthorized: trusted-bridge keys require the forwarded "
+                                "X-OpenWebUI-User-Email header"
+                            )
+                        },
+                        status_code=401,
+                    )
+                user = RequestUser(
+                    email=email,
+                    name=(request.headers.get("x-openwebui-user-name") or "").strip() or None,
+                    role=(request.headers.get("x-openwebui-user-role") or "").strip().lower() or "user",
+                    user_id=(request.headers.get("x-openwebui-user-id") or "").strip() or None,
+                    scopes=frozenset(key_record.scopes),
+                    domains=frozenset(key_record.domains),
+                    auth_via="api-key-bridge",
+                )
+            else:
+                # Personal keys carry identity inside the stored record; forwarded
+                # identity headers are deliberately ignored (no caller-controlled
+                # owner/role escalation).
+                user = RequestUser(
+                    email=key_record.owner,
+                    role=key_record.role,
+                    scopes=frozenset(key_record.scopes),
+                    domains=frozenset(key_record.domains),
+                    auth_via="api-key-personal",
+                )
+            await self._touch_last_used(key_record)
+        else:
+            expected = self.cfg.server.auth_token
+            if expected:
+                if not supplied or not hmac.compare_digest(supplied, expected):
+                    return JSONResponse({"error": "unauthorized"}, status_code=401)
+            elif self.access_key_store is not None:
+                # Production: with a credential store configured every request must
+                # present a valid issued key or the legacy token; never fail open.
                 return JSONResponse({"error": "unauthorized"}, status_code=401)
 
-        hdr_email = (request.headers.get("x-openwebui-user-email") or "").strip().lower() or None
-        hdr_role = (request.headers.get("x-openwebui-user-role") or "").strip().lower() or None
+            hdr_email = (request.headers.get("x-openwebui-user-email") or "").strip().lower() or None
+            hdr_role = (request.headers.get("x-openwebui-user-role") or "").strip().lower() or None
 
-        if hdr_email is None and not self.cfg.server.require_user_header and self.cfg.server.default_user:
-            email = self.cfg.server.default_user
-            role = hdr_role or self.cfg.server.default_role
-        else:
-            email = hdr_email
-            role = hdr_role or "user"
+            if hdr_email is None and not self.cfg.server.require_user_header and self.cfg.server.default_user:
+                email = self.cfg.server.default_user
+                role = hdr_role or self.cfg.server.default_role
+            else:
+                email = hdr_email
+                role = hdr_role or "user"
 
-        user = RequestUser(
-            email=email,
-            name=(request.headers.get("x-openwebui-user-name") or "").strip() or None,
-            role=role,
-            user_id=(request.headers.get("x-openwebui-user-id") or "").strip() or None,
-        )
+            user = RequestUser(
+                email=email,
+                name=(request.headers.get("x-openwebui-user-name") or "").strip() or None,
+                role=role,
+                user_id=(request.headers.get("x-openwebui-user-id") or "").strip() or None,
+            )
 
         # Hard server-side boundary: /mcp/ops is strictly admin-only
         if path.startswith("/mcp/ops") and not user.is_admin:
@@ -106,34 +282,41 @@ class AuthAndUserContextMiddleware(BaseHTTPMiddleware):
             reset_current_user(tok)
 
 
-def _new_domain_mcp(name: str) -> FastMCP:
+def _new_domain_mcp(name: str, max_chars: int = 6000, compact_catalog: bool = False) -> FastMCP:
     # Internal listener stays inside the VM trust boundary (e.g. host.containers.internal:8090),
     # never exposed directly to browsers; disable localhost-only Host header restriction.
-    return FastMCP(
+    instance = ScopedFastMCP(
         name,
         stateless_http=True,
         json_response=True,
         streamable_http_path="/",
         transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
     )
+    instance.result_max_chars = max_chars
+    instance.compact_catalog = compact_catalog
+    return instance
 
 
 def build_mcp_app(
     cfg: AppConfig | None = None,
     *,
     store: CredentialStore | None = None,
+    access_key_store: AccessKeyStore | None = None,
     transport: httpx.AsyncBaseTransport | None = None,
     manage_store_lifecycle: bool = False,
+    compact_catalog: bool | None = None,
 ) -> Starlette:
     """Build the internal MCP ASGI app (/mcp/* + internal /healthz)."""
     cfg = cfg or load_config()
     if store is not None:
         cfg = cfg.with_store(store)
 
-    pim_mcp = _new_domain_mcp("ilnmors-pim")
-    knowledge_mcp = _new_domain_mcp("ilnmors-knowledge")
-    home_mcp = _new_domain_mcp("ilnmors-home")
-    ops_mcp = _new_domain_mcp("ilnmors-ops")
+    if compact_catalog is None:
+        compact_catalog = os.environ.get("ILNMORS_MCP_COMPACT_TOOLS", "").lower() in ("1", "true", "yes")
+    pim_mcp = _new_domain_mcp("ilnmors-pim", cfg.server.default_max_chars, compact_catalog)
+    knowledge_mcp = _new_domain_mcp("ilnmors-knowledge", cfg.server.default_max_chars, compact_catalog)
+    home_mcp = _new_domain_mcp("ilnmors-home", cfg.server.default_max_chars, compact_catalog)
+    ops_mcp = _new_domain_mcp("ilnmors-ops", cfg.server.default_max_chars, compact_catalog)
 
     enabled: dict[str, list[str]] = {"pim": [], "knowledge": [], "home": [], "ops": []}
 
@@ -169,6 +352,12 @@ def build_mcp_app(
     if loki.register(ops_mcp, cfg, transport=transport):
         enabled["ops"].append("loki")
 
+    for domain_mcp in (pim_mcp, knowledge_mcp, home_mcp, ops_mcp):
+        health.register(domain_mcp, cfg, transport=transport)
+        if compact_catalog:
+            from .discovery import register as register_discovery
+            register_discovery(domain_mcp, cfg.server.default_max_chars)
+
     pim_app = pim_mcp.streamable_http_app()
     knowledge_app = knowledge_mcp.streamable_http_app()
     home_app = home_mcp.streamable_http_app()
@@ -178,12 +367,16 @@ def build_mcp_app(
     async def lifespan(_app: Starlette):
         if manage_store_lifecycle and cfg.credential_store is not None:
             await cfg.credential_store.initialize()
+        if manage_store_lifecycle and access_key_store is not None:
+            await access_key_store.initialize()
         try:
             async with contextlib.AsyncExitStack() as stack:
                 for srv in (pim_mcp, knowledge_mcp, home_mcp, ops_mcp):
                     await stack.enter_async_context(srv.session_manager.run())
                 yield
         finally:
+            if manage_store_lifecycle and access_key_store is not None:
+                await access_key_store.close()
             if manage_store_lifecycle and cfg.credential_store is not None:
                 await cfg.credential_store.close()
 
@@ -194,6 +387,7 @@ def build_mcp_app(
                 "version": __version__,
                 "auth_mode": "openwebui-headers" if cfg.server.require_user_header else "local-single-user",
                 "storage_mode": "postgresql" if cfg.has_dynamic_store() else "static",
+                "tool_catalog_mode": "compact" if compact_catalog else "full",
                 "endpoints": {
                     "/mcp/pim": enabled["pim"],
                     "/mcp/knowledge": enabled["knowledge"],
@@ -213,7 +407,7 @@ def build_mcp_app(
         ],
         lifespan=lifespan,
     )
-    app.add_middleware(AuthAndUserContextMiddleware, cfg=cfg)
+    app.add_middleware(AuthAndUserContextMiddleware, cfg=cfg, access_key_store=access_key_store)
     app.add_middleware(TrailingSlashNormalizeMiddleware)
     return app
 
@@ -337,12 +531,15 @@ async def _serve_dual(
     mcp_app: Starlette,
     ui_app: Starlette | None,
     store: CredentialStore | None,
+    access_key_store: AccessKeyStore | None = None,
 ) -> None:
     import signal
     import uvicorn
 
     if store is not None:
         await store.initialize()
+    if access_key_store is not None:
+        await access_key_store.initialize()
 
     mcp_server = uvicorn.Server(
         uvicorn.Config(
@@ -387,6 +584,8 @@ async def _serve_dual(
     finally:
         if store is not None:
             await store.close()
+        if access_key_store is not None:
+            await access_key_store.close()
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -414,6 +613,7 @@ def main(argv: list[str] | None = None) -> None:
     cfg = load_config(args.config)
     keyring: KeyRing | None = None
     store: CredentialStore | None = None
+    access_key_store: AccessKeyStore | None = None
     ui_app: Starlette | None = None
 
     if cfg.database.is_configured():
@@ -422,6 +622,7 @@ def main(argv: list[str] | None = None) -> None:
             raise SystemExit(1)
         keyring = KeyRing(cfg.server.secret_key)
         store = PostgresCredentialStore(cfg.database, keyring)
+        access_key_store = PostgresAccessKeyStore(cfg.database)
 
     if cfg.server.ui_port is not None:
         if cfg.server.ui_port == cfg.server.port:
@@ -434,10 +635,29 @@ def main(argv: list[str] | None = None) -> None:
             print("Error: oidc configuration is required when server.ui_port is enabled.", file=sys.stderr)
             raise SystemExit(1)
         oidc_client = OidcClient(cfg.oidc, cfg.server, keyring)
-        ui_app = build_ui_app(cfg, store=store, keyring=keyring, oidc_client=oidc_client)
+        ui_app = build_ui_app(
+            cfg,
+            store=store,
+            keyring=keyring,
+            oidc_client=oidc_client,
+            access_key_store=access_key_store,
+        )
 
-    mcp_app = build_mcp_app(cfg, store=store, manage_store_lifecycle=False)
-    asyncio.run(_serve_dual(cfg, mcp_app=mcp_app, ui_app=ui_app, store=store))
+    mcp_app = build_mcp_app(
+        cfg,
+        store=store,
+        access_key_store=access_key_store,
+        manage_store_lifecycle=False,
+    )
+    asyncio.run(
+        _serve_dual(
+            cfg,
+            mcp_app=mcp_app,
+            ui_app=ui_app,
+            store=store,
+            access_key_store=access_key_store,
+        )
+    )
 
 
 if __name__ == "__main__":

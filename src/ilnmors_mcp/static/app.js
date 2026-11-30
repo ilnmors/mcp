@@ -26,6 +26,14 @@
   const summaryPillEl = document.getElementById("summary-pill");
   const domainTabsEl = document.getElementById("domain-tabs");
   const servicesRootEl = document.getElementById("services-root");
+  const accessKeysSectionEl = document.getElementById("access-keys-section");
+  const accessKeysListEl = document.getElementById("access-keys-list");
+  const accessKeyFormEl = document.getElementById("access-key-form");
+  const accessKeyCreatedEl = document.getElementById("access-key-created");
+
+  let accessKeysEnabled = false;
+  let adminMode = false;
+  let accessKeysState = [];
 
   function showBanner(msg, kind) {
     bannerEl.textContent = msg;
@@ -341,6 +349,345 @@
     }
   }
 
+  // ----- MCP access keys (issue / list / revoke) -----
+
+  const DOMAIN_CHOICES = [
+    { id: "pim", label: "PIM" },
+    { id: "knowledge", label: "Knowledge" },
+    { id: "home", label: "Home" },
+    { id: "ops", label: "Ops (admin)" },
+  ];
+
+  function makeChip(text, cls) {
+    const chip = document.createElement("span");
+    chip.className = "chip" + (cls ? " " + cls : "");
+    chip.textContent = text;
+    return chip;
+  }
+
+  function statusOf(key) {
+    if (key.revoked_at) return "Revoked";
+    if (key.expires_at && new Date(key.expires_at).getTime() <= Date.now()) return "Expired";
+    return "Active";
+  }
+
+  function keyStatusBadge(key) {
+    const status = statusOf(key);
+    const badge = document.createElement("span");
+    badge.className = "badge " + (status === "Active" ? "badge-ok" : "badge-off");
+    badge.textContent = status;
+    return badge;
+  }
+
+  function clearAccessKeyReveal() {
+    clearElement(accessKeyCreatedEl);
+    accessKeyCreatedEl.classList.add("hidden");
+  }
+
+  function showAccessKeyReveal(rawKey) {
+    clearElement(accessKeyCreatedEl);
+
+    const h3 = document.createElement("h3");
+    h3.className = "service-title";
+    h3.textContent = "Save your new access key now";
+    accessKeyCreatedEl.appendChild(h3);
+
+    const note = document.createElement("p");
+    note.className = "service-desc";
+    note.textContent = "This key is shown only once and cannot be recovered later.";
+    accessKeyCreatedEl.appendChild(note);
+
+    const code = document.createElement("code");
+    code.className = "key-reveal";
+    code.textContent = rawKey;
+    accessKeyCreatedEl.appendChild(code);
+
+    const actions = document.createElement("div");
+    actions.className = "actions";
+    const copyBtn = document.createElement("button");
+    copyBtn.type = "button";
+    copyBtn.className = "btn btn-primary";
+    copyBtn.textContent = "Copy key";
+    const doneBtn = document.createElement("button");
+    doneBtn.type = "button";
+    doneBtn.className = "btn";
+    doneBtn.textContent = "Done";
+    doneBtn.addEventListener("click", clearAccessKeyReveal);
+    actions.appendChild(copyBtn);
+    actions.appendChild(doneBtn);
+    accessKeyCreatedEl.appendChild(actions);
+
+    const copied = document.createElement("div");
+    copied.className = "card-status";
+    accessKeyCreatedEl.appendChild(copied);
+
+    copyBtn.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(rawKey);
+        copied.textContent = "Copied to clipboard.";
+        copied.className = "card-status ok";
+      } catch (_) {
+        const range = document.createRange();
+        range.selectNodeContents(code);
+        const selection = window.getSelection();
+        if (selection) {
+          selection.removeAllRanges();
+          selection.addRange(range);
+          copied.textContent = "Key selected — copy it now.";
+          copied.className = "card-status ok";
+        }
+      }
+    });
+
+    accessKeyCreatedEl.classList.remove("hidden");
+  }
+
+  function buildAccessKeyRow(key) {
+    const row = document.createElement("div");
+    row.className = "access-key-row";
+
+    const main = document.createElement("div");
+    main.className = "access-key-main";
+
+    const head = document.createElement("div");
+    head.className = "service-head";
+    const name = document.createElement("span");
+    name.className = "access-key-name";
+    name.textContent = key.name;
+    head.appendChild(name);
+    head.appendChild(keyStatusBadge(key));
+    main.appendChild(head);
+
+    const chips = document.createElement("div");
+    chips.className = "chip-row";
+    chips.appendChild(makeChip(key.kind === "bridge" ? "Shared bridge" : "Personal", "chip-kind"));
+    for (const d of key.domains || []) chips.appendChild(makeChip(d));
+    for (const s of key.scopes || []) chips.appendChild(makeChip(s, "chip-scope"));
+    main.appendChild(chips);
+
+    const meta = document.createElement("div");
+    meta.className = "key-meta";
+    const parts = [key.prefix];
+    if (key.created_at) parts.push("created " + formatDate(key.created_at));
+    if (key.expires_at) parts.push("expires " + formatDate(key.expires_at));
+    if (key.last_used_at) parts.push("last used " + formatDate(key.last_used_at));
+    meta.textContent = parts.join(" · ");
+    main.appendChild(meta);
+
+    row.appendChild(main);
+
+    if (statusOf(key) === "Active") {
+      const revokeBtn = document.createElement("button");
+      revokeBtn.type = "button";
+      revokeBtn.className = "btn btn-danger";
+      revokeBtn.textContent = "Revoke";
+      revokeBtn.addEventListener("click", async () => {
+        revokeBtn.disabled = true;
+        const res = await apiFetch("/api/access-keys/" + encodeURIComponent(key.key_id), {
+          method: "DELETE",
+        });
+        revokeBtn.disabled = false;
+        if (res.ok) {
+          await loadAccessKeys();
+          renderAccessKeyList();
+        } else {
+          showBanner(res.data.error || "Revoke failed (" + res.status + ").", "err");
+        }
+      });
+      row.appendChild(revokeBtn);
+    }
+
+    return row;
+  }
+
+  function renderAccessKeyList() {
+    clearElement(accessKeysListEl);
+    if (accessKeysState.length === 0) {
+      const empty = document.createElement("p");
+      empty.className = "access-keys-hint";
+      empty.textContent = "No access keys yet.";
+      accessKeysListEl.appendChild(empty);
+      return;
+    }
+    for (const key of accessKeysState) {
+      accessKeysListEl.appendChild(buildAccessKeyRow(key));
+    }
+  }
+
+  function renderAccessKeyForm() {
+    clearElement(accessKeyFormEl);
+
+    const title = document.createElement("h3");
+    title.className = "service-title";
+    title.textContent = "Create an access key";
+    accessKeyFormEl.appendChild(title);
+
+    const nameRow = document.createElement("div");
+    nameRow.className = "form-row";
+    const nameLabel = document.createElement("label");
+    nameLabel.setAttribute("for", "ak-name");
+    nameLabel.textContent = "Label";
+    const nameInput = document.createElement("input");
+    nameInput.id = "ak-name";
+    nameInput.type = "text";
+    nameInput.maxLength = 100;
+    nameInput.placeholder = "e.g. laptop agent";
+    nameRow.appendChild(nameLabel);
+    nameRow.appendChild(nameInput);
+    accessKeyFormEl.appendChild(nameRow);
+
+    let kind = "personal";
+    if (adminMode) {
+      const kindRow = document.createElement("div");
+      kindRow.className = "form-row";
+      const kindLabel = document.createElement("div");
+      kindLabel.className = "flabel";
+      kindLabel.textContent = "Kind";
+      kindRow.appendChild(kindLabel);
+      const group = document.createElement("div");
+      group.className = "check-group";
+      const choices = [
+        { id: "personal", label: "Personal agent" },
+        { id: "bridge", label: "Shared OpenWebUI (bridge)" },
+      ];
+      for (const choice of choices) {
+        const radio = document.createElement("input");
+        radio.type = "radio";
+        radio.name = "ak-kind";
+        radio.value = choice.id;
+        radio.checked = choice.id === "personal";
+        const lbl = document.createElement("label");
+        lbl.appendChild(radio);
+        lbl.appendChild(document.createTextNode(" " + choice.label));
+        radio.addEventListener("change", () => {
+          kind = choice.id;
+        });
+        group.appendChild(lbl);
+      }
+      kindRow.appendChild(group);
+      accessKeyFormEl.appendChild(kindRow);
+    }
+
+    const domainRow = document.createElement("div");
+    domainRow.className = "form-row";
+    const domainLabel = document.createElement("div");
+    domainLabel.className = "flabel";
+    domainLabel.textContent = "Domains";
+    domainRow.appendChild(domainLabel);
+    const domainGroup = document.createElement("div");
+    domainGroup.className = "check-group";
+    const domainChecks = {};
+    for (const d of DOMAIN_CHOICES) {
+      if (d.id === "ops" && !adminMode) continue;
+      const check = document.createElement("input");
+      check.type = "checkbox";
+      check.value = d.id;
+      check.checked = d.id !== "ops";
+      const lbl = document.createElement("label");
+      lbl.appendChild(check);
+      lbl.appendChild(document.createTextNode(" " + d.label));
+      domainGroup.appendChild(lbl);
+      domainChecks[d.id] = check;
+    }
+    domainRow.appendChild(domainGroup);
+    accessKeyFormEl.appendChild(domainRow);
+    const opsCheck = domainChecks.ops || null;
+
+    const scopeRow = document.createElement("div");
+    scopeRow.className = "form-row";
+    const scopeLabel = document.createElement("div");
+    scopeLabel.className = "flabel";
+    scopeLabel.textContent = "Permissions";
+    scopeRow.appendChild(scopeLabel);
+    const scopeGroup = document.createElement("div");
+    scopeGroup.className = "check-group";
+    const scopeChecks = {};
+    for (const s of [{ id: "read", label: "Read" }, { id: "write", label: "Write" }]) {
+      const check = document.createElement("input");
+      check.type = "checkbox";
+      check.value = s.id;
+      check.checked = s.id === "read";
+      const lbl = document.createElement("label");
+      lbl.appendChild(check);
+      lbl.appendChild(document.createTextNode(" " + s.label));
+      scopeGroup.appendChild(lbl);
+      scopeChecks[s.id] = check;
+    }
+    scopeRow.appendChild(scopeGroup);
+    accessKeyFormEl.appendChild(scopeRow);
+
+    const expiryRow = document.createElement("div");
+    expiryRow.className = "form-row";
+    const expiryLabel = document.createElement("label");
+    expiryLabel.setAttribute("for", "ak-expiry");
+    expiryLabel.textContent = "Expiration (optional)";
+    const expiryInput = document.createElement("input");
+    expiryInput.id = "ak-expiry";
+    expiryInput.type = "datetime-local";
+    expiryRow.appendChild(expiryLabel);
+    expiryRow.appendChild(expiryInput);
+    accessKeyFormEl.appendChild(expiryRow);
+
+    const actions = document.createElement("div");
+    actions.className = "actions";
+    const createBtn = document.createElement("button");
+    createBtn.type = "submit";
+    createBtn.className = "btn btn-primary";
+    createBtn.textContent = "Create key";
+    actions.appendChild(createBtn);
+    accessKeyFormEl.appendChild(actions);
+
+    const statusEl = document.createElement("div");
+    statusEl.className = "card-status";
+    accessKeyFormEl.appendChild(statusEl);
+
+    function setStatus(msg, isErr) {
+      statusEl.textContent = msg;
+      statusEl.className = "card-status " + (isErr ? "err" : "ok");
+    }
+
+    accessKeyFormEl.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      createBtn.disabled = true;
+      setStatus("Creating...", false);
+
+      const selected = (checks) => Object.values(checks).filter((c) => c.checked).map((c) => c.value);
+      const payload = {
+        name: nameInput.value.trim(),
+        kind: kind,
+        domains: selected(domainChecks),
+        scopes: selected(scopeChecks),
+      };
+      if (expiryInput.value) {
+        const expiry = new Date(expiryInput.value);
+        if (Number.isNaN(expiry.getTime())) {
+          createBtn.disabled = false;
+          setStatus("Invalid expiration date.", true);
+          return;
+        }
+        payload.expires_at = expiry.toISOString();
+      }
+
+      const res = await apiFetch("/api/access-keys", { method: "POST", body: JSON.stringify(payload) });
+      createBtn.disabled = false;
+      if (res.ok && res.data.key) {
+        showAccessKeyReveal(res.data.key);
+        nameInput.value = "";
+        expiryInput.value = "";
+        await loadAccessKeys();
+        renderAccessKeyList();
+        setStatus("Key created.", false);
+      } else {
+        setStatus(res.data.error || "Key creation failed (" + res.status + ").", true);
+      }
+    });
+  }
+
+  async function loadAccessKeys() {
+    const res = await apiFetch("/api/access-keys");
+    accessKeysState = res.ok && Array.isArray(res.data.access_keys) ? res.data.access_keys : [];
+  }
+
   async function init() {
     const meRes = await apiFetch("/api/me");
     if (!meRes.ok || !meRes.data.authenticated) {
@@ -348,8 +695,18 @@
       return;
     }
     csrfToken = meRes.data.csrf_token || "";
+    adminMode = !!meRes.data.is_admin;
+    accessKeysEnabled = !!meRes.data.access_keys_enabled;
     renderUserControls(meRes.data);
     dashboardViewEl.classList.remove("hidden");
+
+    if (accessKeysEnabled) {
+      accessKeysSectionEl.classList.remove("hidden");
+      renderAccessKeyForm();
+      clearAccessKeyReveal();
+      await loadAccessKeys();
+      renderAccessKeyList();
+    }
 
     const keysRes = await apiFetch("/api/keys");
     if (!keysRes.ok) {

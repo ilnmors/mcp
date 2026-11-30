@@ -7,6 +7,7 @@ import hmac
 import importlib.resources
 import json
 import time
+from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import urlparse
 
@@ -17,6 +18,14 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from starlette.routing import Route
 
+from .access_keys import (
+    AccessKeyForbidden,
+    AccessKeyRecord,
+    AccessKeyStore,
+    AccessKeyValidationError,
+    generate_access_key,
+    validate_issue_request,
+)
 from .catalog import (
     SERVICE_CATALOG,
     configured_user_services,
@@ -81,6 +90,16 @@ _INDEX_HTML = """<!DOCTYPE html>
         </div>
         <div id="domain-tabs" class="domain-tabs" role="tablist" aria-label="Filter by domain"></div>
       </div>
+      <section id="access-keys-section" class="domain-section hidden">
+        <h2 class="domain-heading">MCP Access Keys</h2>
+        <p class="access-keys-hint">
+          Bearer keys that MCP clients (agents, OpenWebUI connections) use on the internal
+          /mcp endpoints. Personal keys act as you; admins can also issue shared bridge keys.
+        </p>
+        <div id="access-key-created" class="card hidden"></div>
+        <div id="access-keys-list" class="access-key-list"></div>
+        <form id="access-key-form" class="card" autocomplete="off"></form>
+      </section>
       <div id="services-root" class="services-root"></div>
     </section>
   </main>
@@ -195,6 +214,7 @@ def build_ui_app(
     store: CredentialStore,
     keyring: KeyRing,
     oidc_client: OidcClient,
+    access_key_store: AccessKeyStore | None = None,
     transport: httpx.AsyncBaseTransport | None = None,
 ) -> Starlette:
     """Build the hardened Web UI ASGI app (mounted on server.ui_port, ZERO /mcp/* routes)."""
@@ -374,6 +394,7 @@ def build_ui_app(
                 "email": session["email"],
                 "name": session.get("name") or session["email"],
                 "is_admin": bool(session.get("is_admin", False)),
+                "access_keys_enabled": access_key_store is not None,
                 "csrf_token": keyring.csrf_token_for(str(session["jti"])),
             }
         )
@@ -507,6 +528,114 @@ def build_ui_app(
         result = await test_service_connection(cfg, service, creds, transport=transport)
         return JSONResponse(result)
 
+    # --- Issued MCP API access keys (Bearer for MCP clients) ---
+
+    def _require_access_key_store(request: Request, session: dict[str, Any] | None):
+        if session is None:
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        if access_key_store is None:
+            return JSONResponse({"error": "access keys are not enabled"}, status_code=404)
+        return None
+
+    async def api_list_access_keys(request: Request) -> JSONResponse:
+        session = _get_session(request)
+        guard = _require_access_key_store(request, session)
+        if guard is not None:
+            return guard
+        email = str(session["email"])  # type: ignore[index]
+        records = await access_key_store.list_for_owner(email)  # type: ignore[union-attr]
+        return JSONResponse(
+            {"access_keys": [record.to_public_dict() for record in records]}
+        )
+
+    async def api_create_access_key(request: Request) -> JSONResponse:
+        session = _get_session(request)
+        guard = _require_access_key_store(request, session)
+        if guard is not None:
+            return guard
+        err = _check_csrf_and_origin(request, session)  # type: ignore[arg-type]
+        if err is not None:
+            return err
+        email = str(session["email"])  # type: ignore[index]
+        is_admin = bool(session.get("is_admin", False))  # type: ignore[union-attr]
+        if not mutate_limiter.allow(email):
+            return JSONResponse({"error": "too many requests"}, status_code=429)
+
+        body, body_err = await _read_json_body(request)
+        if body_err is not None or body is None:
+            return body_err or JSONResponse({"error": "invalid json"}, status_code=400)
+
+        # Owner and role are derived from the validated OIDC session only; the
+        # request payload may never choose them.
+        supported = {"name", "kind", "domains", "scopes", "expires_at"}
+        unknown = sorted(set(body.keys()) - supported)
+        if unknown:
+            return JSONResponse(
+                {"error": f"Unsupported field(s): {', '.join(unknown)}"}, status_code=400
+            )
+
+        try:
+            spec = validate_issue_request(
+                name=body.get("name"),
+                kind=body.get("kind"),
+                domains=body.get("domains"),
+                scopes=body.get("scopes"),
+                expires_at=body.get("expires_at"),
+                is_admin=is_admin,
+            )
+        except AccessKeyForbidden as exc:
+            return JSONResponse({"error": str(exc)}, status_code=403)
+        except (AccessKeyValidationError, ValueError) as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+
+        presented, key_id, prefix, digest = generate_access_key()
+        record = AccessKeyRecord(
+            key_id=key_id,
+            prefix=prefix,
+            key_digest=digest,
+            name=spec.name,
+            owner=email,
+            role="admin" if is_admin else "user",
+            kind=spec.kind,
+            domains=spec.domains,
+            scopes=spec.scopes,
+            created_at=datetime.now(timezone.utc),
+            expires_at=spec.expires_at,
+        )
+        await access_key_store.create(record)  # type: ignore[union-attr]
+        return JSONResponse(
+            {
+                "created": True,
+                # The raw key is returned exactly once and never stored or listed again.
+                "key": presented,
+                "access_key": record.to_public_dict(),
+            },
+            status_code=201,
+        )
+
+    async def api_revoke_access_key(request: Request) -> JSONResponse:
+        session = _get_session(request)
+        guard = _require_access_key_store(request, session)
+        if guard is not None:
+            return guard
+        err = _check_csrf_and_origin(request, session)  # type: ignore[arg-type]
+        if err is not None:
+            return err
+        email = str(session["email"])  # type: ignore[index]
+        is_admin = bool(session.get("is_admin", False))  # type: ignore[union-attr]
+        if not mutate_limiter.allow(email):
+            return JSONResponse({"error": "too many requests"}, status_code=429)
+
+        key_id = str(request.path_params.get("key_id", "")).strip()
+        record = await access_key_store.get(key_id)  # type: ignore[union-attr]
+        if record is None or (record.owner != email and not is_admin):
+            # 404 for both unknown and foreign keys (no existence probing).
+            return JSONResponse({"error": "unknown key"}, status_code=404)
+        changed = await access_key_store.revoke(key_id)  # type: ignore[union-attr]
+        return JSONResponse(
+            {"revoked": changed, "already_revoked": record.revoked_at is not None, "key_id": key_id}
+        )
+
     app = Starlette(
         routes=[
             Route("/healthz", healthz, methods=["GET"]),
@@ -521,6 +650,9 @@ def build_ui_app(
             Route("/api/keys/{service}", api_put_key, methods=["PUT"]),
             Route("/api/keys/{service}", api_delete_key, methods=["DELETE"]),
             Route("/api/keys/{service}/test", api_test_key, methods=["POST"]),
+            Route("/api/access-keys", api_list_access_keys, methods=["GET"]),
+            Route("/api/access-keys", api_create_access_key, methods=["POST"]),
+            Route("/api/access-keys/{key_id}", api_revoke_access_key, methods=["DELETE"]),
         ]
     )
     app.add_middleware(SecurityHeadersMiddleware)

@@ -60,7 +60,7 @@ SERVICE_CATALOG: dict[str, ServiceSpec] = {
         name="oxicloud",
         label="OxiCloud",
         domain="pim",
-        description="CalDAV calendar, CardDAV contacts, and WebDAV text files (read-only)",
+        description="Read and manage CalDAV events, CardDAV contacts, and WebDAV text files",
         admin_only=False,
         fields=(
             FieldSpec(
@@ -85,7 +85,7 @@ SERVICE_CATALOG: dict[str, ServiceSpec] = {
         name="kaneo",
         label="Kaneo",
         domain="pim",
-        description="Workspaces, projects, and tasks (read-only)",
+        description="Read and manage workspaces, projects, and tasks",
         admin_only=False,
         fields=(
             FieldSpec(
@@ -108,7 +108,7 @@ SERVICE_CATALOG: dict[str, ServiceSpec] = {
         name="outline",
         label="Outline",
         domain="knowledge",
-        description="Wiki collections, search, and Markdown documents (read-only)",
+        description="Search, read, and manage wiki collections and Markdown documents",
         admin_only=False,
         fields=(
             FieldSpec(
@@ -124,7 +124,7 @@ SERVICE_CATALOG: dict[str, ServiceSpec] = {
         name="bookstack",
         label="BookStack",
         domain="knowledge",
-        description="Books, chapters, and pages search/read (read-only)",
+        description="Search, read, and manage books, chapters, and pages",
         admin_only=False,
         fields=(
             FieldSpec(
@@ -147,7 +147,7 @@ SERVICE_CATALOG: dict[str, ServiceSpec] = {
         name="linkding",
         label="Linkding",
         domain="knowledge",
-        description="Personal bookmarks search (read-only)",
+        description="Search and manage personal bookmarks",
         admin_only=False,
         fields=(
             FieldSpec(
@@ -163,7 +163,7 @@ SERVICE_CATALOG: dict[str, ServiceSpec] = {
         name="immich",
         label="Immich",
         domain="knowledge",
-        description="Smart photo search, albums, and library statistics (read-only)",
+        description="Search photos, manage albums and asset metadata, and view library statistics",
         admin_only=False,
         fields=(
             FieldSpec(
@@ -179,7 +179,7 @@ SERVICE_CATALOG: dict[str, ServiceSpec] = {
         name="sure",
         label="Sure Finance",
         domain="home",
-        description="Accounts summary and transaction queries (read-only wrapper)",
+        description="Read and manage financial accounts, transactions, and categories",
         admin_only=False,
         fields=(
             FieldSpec(
@@ -195,7 +195,7 @@ SERVICE_CATALOG: dict[str, ServiceSpec] = {
         name="tandoor",
         label="Tandoor Recipes",
         domain="home",
-        description="Recipes, meal plan, and shopping list (read-only)",
+        description="Read and manage recipes, meal plans, and shopping entries",
         admin_only=False,
         fields=(
             FieldSpec(
@@ -211,12 +211,12 @@ SERVICE_CATALOG: dict[str, ServiceSpec] = {
         name="mastodon",
         label="Mastodon",
         domain="home",
-        description="Status search and personal bookmarks (read-only)",
+        description="Search, publish and manage statuses, favourites, and bookmarks",
         admin_only=False,
         fields=(
             FieldSpec(
                 name="token",
-                label="Access Token (read scope)",
+                label="Access Token (read and write scopes)",
                 secret=True,
                 required=True,
                 placeholder="mastodon-access-token",
@@ -227,12 +227,12 @@ SERVICE_CATALOG: dict[str, ServiceSpec] = {
         name="forgejo",
         label="Forgejo",
         domain="ops",
-        description="Repositories, issues, and recent commits (admin-only, read-only)",
+        description="Read and manage repositories, issues, comments, and files (admin-only)",
         admin_only=True,
         fields=(
             FieldSpec(
                 name="token",
-                label="Read-Only Access Token",
+                label="Access Token (required repository read/write scopes)",
                 secret=True,
                 required=True,
                 placeholder="forgejo-token",
@@ -359,7 +359,7 @@ async def test_service_connection(
             async with make_async_client(
                 cfg.server, base_url=base_url, headers=headers, follow_redirects=False, transport=transport
             ) as client:
-                resp = await client.get("/api/search", params={"count": 1}, timeout=timeout)
+                resp = await client.get("/api/books", params={"count": 1}, timeout=timeout)
         elif service == "linkding":
             headers = {"Authorization": f"Token {creds['token']}"}
             async with make_async_client(
@@ -376,13 +376,13 @@ async def test_service_connection(
             mode = str(scfg.get("mode", "mcp")).strip().lower()
             if mode == "rest":
                 headers = {
-                    "Authorization": f"Bearer {creds['token']}",
+                    "X-Api-Key": creds["token"],
                     "Accept": "application/json",
                 }
                 async with make_async_client(
                     cfg.server, base_url=base_url, headers=headers, follow_redirects=False, transport=transport
                 ) as client:
-                    resp = await client.get("/api/v1/accounts", timeout=timeout)
+                    resp = await client.get("/api/v1/accounts", params={"page": 1, "per_page": 1}, timeout=timeout)
             else:
                 headers = {
                     "Authorization": f"Bearer {creds['token']}",
@@ -393,12 +393,19 @@ async def test_service_connection(
                     "jsonrpc": "2.0",
                     "id": 1,
                     "method": "tools/call",
-                    "params": {"name": "list_accounts", "arguments": {}},
+                    "params": {"name": "get_accounts", "arguments": {"page": 1, "page_size": 1}},
                 }
                 async with make_async_client(
                     cfg.server, base_url=base_url, headers=headers, follow_redirects=False, transport=transport
                 ) as client:
                     resp = await client.post("/mcp", json=payload, timeout=timeout)
+                if 200 <= resp.status_code < 300:
+                    from .services.sure import _sure_mcp_result
+
+                    try:
+                        _sure_mcp_result(resp.json())
+                    except (ValueError, TypeError):
+                        return {"ok": False, "status": "error", "http_status": resp.status_code}
         elif service == "tandoor":
             headers = {"Authorization": f"Bearer {creds['token']}", "Accept": "application/json"}
             async with make_async_client(
