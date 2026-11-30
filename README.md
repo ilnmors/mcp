@@ -25,7 +25,7 @@ Unified, read/write homelab MCP (Model Context Protocol, Streamable HTTP) gatewa
                                             ▼
                                        PostgreSQL (mcp_db.user_credentials, verify-full TLS)
                                             ▲
-[Open WebUI]    ──(Internal VM)────▶  :8090 Internal MCP (/mcp/*, Bearer auth_token + X-OpenWebUI-User-*)
+[Open WebUI]    ──(Internal VM)────▶  :8090 Internal MCP (/mcp/*, Bearer bridge key + X-OpenWebUI-User-*)
                                             │
                             (requesting user's decrypted per-app API key)
                                             ▼
@@ -36,7 +36,7 @@ Unified, read/write homelab MCP (Model Context Protocol, Streamable HTTP) gatewa
 
 1. **Internal MCP listener (`server.port`, default `8090`)**:
    - Serves only `/mcp/pim`, `/mcp/knowledge`, `/mcp/home`, `/mcp/ops`, and internal `/healthz`.
-   - Guarded by issued Bearer access keys (`Authorization: Bearer <issued-key>`). The legacy shared `auth_token` remains a trusted-bridge migration path.
+   - Guarded by issued Bearer access keys (`Authorization: Bearer <issued-key>`). With a database configured every bearer value must be a stored record; an existing value (such as the former shared Open WebUI token) is imported with `ilnmors-mcp-import-key`. `auth_token` is only for local development without a database.
    - Personal access keys bind identity and role to their stored owner and ignore forwarded identity headers. Admin-issued bridge keys accept trusted Open WebUI identity headers. The legacy token keeps its existing bridge/default-user behavior.
    - Non-admin roles always receive `403 Forbidden` on `/mcp/ops`.
 2. **Public Self-Service Web UI listener (`server.ui_port`, e.g. `8091`)**:
@@ -127,7 +127,7 @@ Use `HealthCmd=ilnmors-mcp-healthcheck` in Quadlet. The quote-free installed com
 ## Container Build
 
 ```sh
-podman build -t ilnmors-mcp:0.4.0 -f Containerfile .
+podman build -t ilnmors-mcp:0.4.1 -f Containerfile .
 ```
 
 ## License

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ilnmors-mcp"
-version = "0.4.0"
+version = "0.4.1"
 description = "Multi-user read/write homelab MCP gateway with OIDC self-service key management"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -30,6 +30,7 @@ dev = [
 ilnmors-mcp = "ilnmors_mcp.server:main"
 ilnmors-mcp-healthcheck = "ilnmors_mcp.healthcheck:main"
 ilnmors-mcp-file = "ilnmors_mcp.file_client:main"
+ilnmors-mcp-import-key = "ilnmors_mcp.import_key:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

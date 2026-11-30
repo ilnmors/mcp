@@ -1,6 +1,6 @@
 # ilnmors-mcp developer guide
 
-This guide is for the owner of the gateway. It explains how the code is organised, how a request travels through it, and how to extend, test, release and deploy it without any assistant. Every path, function name, config key, command and route below was checked against the repository (`projects/mcp`) and, for deployment, against the Ansible repository (`repository/ansible`) at version 0.4.0.
+This guide is for the owner of the gateway. It explains how the code is organised, how a request travels through it, and how to extend, test, release and deploy it without any assistant. Every path, function name, config key, command and route below was checked against the repository (`projects/mcp`) and, for deployment, against the Ansible repository (`repository/ansible`) at version 0.4.1.
 
 Conventions used in this guide:
 
@@ -59,10 +59,12 @@ TrailingSlashNormalizeMiddleware      /mcp/knowledge -> /mcp/knowledge/ (avoids 
    v
 AuthAndUserContextMiddleware.dispatch
    |  1. /healthz is open
-   |  2. "ilak.<id>.<secret>" key? -> look up record, check active + digest, check domain
+   |  2. key store configured: every bearer must be a stored record
+   |        "ilak.<id>.<secret>" -> look up by key_id; any other value -> by imported_key_id
+   |        check active + digest, check domain
    |        kind=bridge   -> identity from X-OpenWebUI-User-* headers (email mandatory)
    |        kind=personal -> identity (owner, role) from the stored record; headers ignored
-   |     otherwise legacy shared token: hmac.compare_digest with server.auth_token
+   |     no key store (local development): hmac.compare_digest with server.auth_token
    |  3. /mcp/ops requires user.is_admin
    |  4. set_current_user(RequestUser(email, role, scopes, domains, auth_via))
    v
@@ -186,7 +188,7 @@ All keys below exist in `config.example.yaml` and `src/ilnmors_mcp/config.py`.
 | `ui_host` | same as `host` | UI listener bind address (`effective_ui_host`). |
 | `ui_port` | unset | UI listener port. Unset disables the UI. Must differ from `port`. Requires `database`, `secret_key` and `oidc`, otherwise startup exits with an error. |
 | `public_url` | unset | Public base URL of the UI. Used for the OIDC `redirect_uri` and the Origin check. Should be `https://`, or `__Host-` Secure cookies are disabled (a warning is printed). |
-| `auth_token` / `auth_token_file` | unset | Legacy shared bearer token (migration path and local development). |
+| `auth_token` / `auth_token_file` | unset | Shared bearer token for local development without a key store; ignored when a database is configured. |
 | `secret_key` / `secret_key_file` | unset | Master secret, at least 32 bytes. Required whenever `database` is configured. |
 | `ca_bundle` | unset | PEM bundle for TLS to internal upstreams (also used for PostgreSQL `sslrootcert` by default). |
 | `default_max_chars` | `6000` | Output budget for every tool result (section 4.6). |
@@ -263,16 +265,17 @@ The rendered config is mounted at `/etc/mcp/config.yaml` and the internal root C
 | --- | --- | --- | --- | --- |
 | Personal key | `ilak.<key_id>.<secret>` | The stored record: `owner` and `role` captured at issuance. Forwarded headers are ignored. | Stored on the record | `api-key-personal` |
 | Bridge key | `ilak.<key_id>.<secret>` | Forwarded `X-OpenWebUI-User-Email` (mandatory), `-Name`, `-Role`, `-Id` headers | Stored on the record | `api-key-bridge` |
-| Legacy shared token | any string equal to `server.auth_token` | Forwarded headers (or `default_user` when `require_user_header` is `false`) | Full (`read`, `write`, all four domains) | `legacy` |
+| Imported key | any other stored value (for example the former shared Open WebUI token), record id `imported-<sha256 prefix>` | As for its kind (normally `bridge`) | Stored on the record | `api-key-bridge` |
+| Shared token (development only) | any string equal to `server.auth_token`, accepted only when no key store is configured | Forwarded headers (or `default_user` when `require_user_header` is `false`) | Full (`read`, `write`, all four domains) | `legacy` |
 
 Details:
 
 - A string that is shaped like an issued key (`split_presented_key` in `src/ilnmors_mcp/access_keys.py`: three dot-separated parts, first part `ilak`, length limits) is looked up by `key_id`. An unknown id, a revoked or expired record, or a digest mismatch returns `401 {"error": "unauthorized"}`. It never falls back to the legacy token.
-- Anything not shaped like a key goes to the legacy path: `hmac.compare_digest` against `server.auth_token`. With a credential store configured and no `auth_token`, every non-key request gets 401 (it never fails open).
+- With a key store configured (production), any other bearer value is looked up as an imported record (`imported_key_id`: `imported-` plus 24 hex characters of its SHA-256). `server.auth_token` is then ignored (`--check-config` warns), so an unregistered value gets 401; it never fails open. Import an existing value with `printf %s "$KEY" | ilnmors-mcp-import-key --name "..." --owner <admin email>` inside the container (key read from stdin; defaults: kind `bridge`, all domains, `read,write`). Without a key store, the value is compared with `server.auth_token` (`hmac.compare_digest`).
 - Only the SHA-256 digest of a key is stored (`hash_presented_key`); comparison is constant time (`digest_matches`). The raw key is shown once.
 - `last_used_at` is updated at most once per minute per key (`_touch_last_used`) and a failure there never fails the request.
 
-Keep the legacy token different from every issued key. If you put an issued key into `auth_token`, that key would authenticate through the legacy path and bypass revocation and scope checks. `docs/services/mcp/README.md` (infra repo) states the same rule.
+An imported record behaves like any key: revoke it in the UI and the value stops working. The former shared Open WebUI token (`secrets.mcp.auth_token`) was imported this way on 2026-12-01 as a bridge record owned by the admin, so Open WebUI keeps its configured value.
 
 ### 3.2 Scopes and domains
 
@@ -1142,7 +1145,7 @@ CMD ["ilnmors-mcp"]
 ```
 
 ```sh
-podman build -t ilnmors-mcp:0.4.0 -f Containerfile .
+podman build -t ilnmors-mcp:0.4.1 -f Containerfile .
 ```
 
 `.containerignore` excludes `tests`, `.venv`, `.git`, local configs and key files. Static assets are included because `pyproject.toml` lists `static/*.css`, `static/*.js` and `static/*.svg` as package data.
@@ -1160,7 +1163,7 @@ So a deployment installs whatever is at the tag on GitHub. Local uncommitted cha
 
 ### 9.3 Versioning and tagging
 
-The version lives in two places that must match: `pyproject.toml` (`version = "0.4.0"`) and `src/ilnmors_mcp/__init__.py` (`__version__ = "0.4.0"`). `/healthz` reports `__version__`.
+The version lives in two places that must match: `pyproject.toml` (`version = "0.4.1"`) and `src/ilnmors_mcp/__init__.py` (`__version__ = "0.4.1"`). `/healthz` reports `__version__`.
 
 Release steps (commit and push only when you decide to; each Git state change is your explicit action):
 
@@ -1173,7 +1176,7 @@ git tag v0.3.1
 git push origin main v0.3.1
 ```
 
-Existing tags are `v0.2.2`, `v0.2.3`, `v0.3.0`, `v0.4.0`. The Ansible build downloads `https://github.com/ilnmors/mcp/archive/refs/tags/<tag>.tar.gz`, so the tag must exist remotely before you deploy. Branch name `main` is an assumption; use your actual branch.
+Existing tags are `v0.2.2`, `v0.2.3`, `v0.3.0`, `v0.4.0`, `v0.4.1`. The Ansible build downloads `https://github.com/ilnmors/mcp/archive/refs/tags/<tag>.tar.gz`, so the tag must exist remotely before you deploy. Branch name `main` is an assumption; use your actual branch.
 
 ### 9.4 `releases.yaml` fields used by Ansible (infra repo)
 
@@ -1183,14 +1186,14 @@ File: `ansible/inventory/group_vars/repository/releases.yaml`, entry `containers
     mcp:
       name: "mcp"
       repository: "docker.io/library/python"
-      tag: "0.4.0"
+      tag: "0.4.1"
       build:
         status: true
         base:
           tag: "3.13-slim"
         source:
           repository: "https://github.com/ilnmors/mcp"
-          tag: "v0.4.0"
+          tag: "v0.4.1"
 ```
 
 | Field | Used for |
@@ -1274,7 +1277,7 @@ Reading server logs is a sensitive operation in your workspace rules when other 
 | `homelab-home` | `/mcp/home` |
 | `homelab-ops` | `/mcp/ops` |
 
-To switch Open WebUI from the legacy token to an issued bridge key: sign into the UI as an admin, issue a `bridge` key with the domains and scopes you want Open WebUI to have (`write` only if users should be able to change data), store it with your encrypted secrets workflow as `secrets.mcp.openwebui_api_key` (never in plain text in Git or here), keep it different from `auth_token`, and re-run the Open WebUI play. Open WebUI must forward the user headers (`X-OpenWebUI-User-Email` and role); a bridge request without the email header is refused with 401.
+To give Open WebUI a newly issued bridge key instead: sign into the UI as an admin, issue a `bridge` key with the domains and scopes you want Open WebUI to have (`write` only if users should be able to change data), store it with your encrypted secrets workflow as `secrets.mcp.openwebui_api_key` (never in plain text in Git or here), re-run the Open WebUI play, then revoke the imported record. Open WebUI must forward the user headers (`X-OpenWebUI-User-Email` and role); a bridge request without the email header is refused with 401.
 
 **Claude Code and other MCP clients.** Port 8090 is internal to the app VM, so a client outside it needs an SSH tunnel. Issue a **personal** key in the UI (choose only the domains and scopes the client needs; `write` only when required), then:
 
@@ -1300,7 +1303,7 @@ Start every investigation with the two cheapest facts: `curl -s http://127.0.0.1
 
 | Symptom | Likely cause | How to diagnose and fix |
 | --- | --- | --- |
-| HTTP 401 `{"error":"unauthorized"}` on any `/mcp/...` call | Wrong, revoked or expired key; or a non-key string that is not the legacy token; or a credential store is configured and no `auth_token` is set | Check the key prefix (`ilak.<id>.`), look at the key's status in the UI list (revoked/expiry), confirm you used the `Authorization: Bearer <key>` header. An `ilak.` string never falls back to the legacy token. |
+| HTTP 401 `{"error":"unauthorized"}` on any `/mcp/...` call | Wrong, revoked or expired key; or a value that was never issued or imported (with a key store, `auth_token` alone is not accepted) | Check the key prefix (`ilak.<id>.`), look at the key's status in the UI list (revoked/expiry), confirm you used the `Authorization: Bearer <key>` header. Import an existing value with `ilnmors-mcp-import-key`. |
 | HTTP 401 `trusted-bridge keys require the forwarded X-OpenWebUI-User-Email header` | Bridge key used without identity headers | Bridge keys are for Open WebUI. Use a personal key for agents, or make the proxy forward `X-OpenWebUI-User-Email`. |
 | HTTP 403 `the '<domain>' endpoint is not in this access key's domain scope` | Key issued without that domain | Issue a new key with the domain (domains cannot be edited). |
 | HTTP 403 `forbidden: admin role required for /mcp/ops` | Caller is not admin. For personal keys the role was captured at issuance | Issue the key while signed in as a member of `oidc.admin_groups`; after role changes revoke and reissue. |
@@ -1342,6 +1345,7 @@ A good debugging loop for a single tool: reproduce with `curl` against `/mcp/<do
 | `docs/file-transfer.md` | File transfer design, the generic registry description, the `ilnmors-mcp-file` CLI, Open WebUI attachment tool, limits. |
 | `docs/agent-usage.md` | The model-facing usage contract, search indexing and names; source of truth is `src/ilnmors_mcp/usage.py`. |
 | `docs/release-v0.4.0.md` | Changes in 0.4.0 (tool renames, new Readur adapter, tool counts). |
+| `docs/release-v0.4.1.md` | Changes in 0.4.1 (stored keys only with a database, key import). |
 | `docs/release-v0.3.0.md` | The 0.3.0 release notes. |
 | `README.md` | Project overview, architecture diagram, security boundaries, quick start. |
 | `config.example.yaml` | Annotated configuration example. |

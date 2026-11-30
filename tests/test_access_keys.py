@@ -18,6 +18,8 @@ from mcp.types import ToolAnnotations
 from starlette.testclient import TestClient
 
 from ilnmors_mcp.access_keys import (
+    import_existing_key,
+    imported_key_id,
     AccessKeyForbidden,
     AccessKeyRecord,
     AccessKeyValidationError,
@@ -567,9 +569,16 @@ async def test_legacy_bridge_compat_and_fail_closed_rules() -> None:
     recorder = UpstreamRecorder()
     store = MemoryAccessKeyStore()
 
-    # a) Legacy shared token keeps working as the trusted OpenWebUI bridge.
-    cfg = _make_cfg(auth_token="legacy-tok", require_user_header=True)
+    # a) With a key store the shared token alone is refused; once imported as a
+    #    bridge record (same value) it works with forwarded identity.
+    legacy = "legacy-shared-token-value"
+    cfg = _make_cfg(auth_token=legacy, require_user_header=True)
     app = build_mcp_app(cfg, access_key_store=store, transport=httpx.MockTransport(recorder.handler))
+    bridge_headers = {
+        "Authorization": f"Bearer {legacy}",
+        "X-OpenWebUI-User-Email": "bob@example.internal",
+        "X-OpenWebUI-User-Role": "user",
+    }
     async with app.router.lifespan_context(app):
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url="http://mcp.test"
@@ -577,14 +586,22 @@ async def test_legacy_bridge_compat_and_fail_closed_rules() -> None:
             res = await _mcp_jsonrpc(
                 client, "/mcp/knowledge", "tools/call",
                 {"name": "outline_collections_list", "arguments": {}},
-                headers={
-                    "Authorization": "Bearer legacy-tok",
-                    "X-OpenWebUI-User-Email": "bob@example.internal",
-                    "X-OpenWebUI-User-Role": "user",
-                },
+                headers=bridge_headers,
+            )
+            assert res.status_code == 401
+            await store.create(import_existing_key(legacy, name="bridge", owner="il@example.internal"))
+            res = await _mcp_jsonrpc(
+                client, "/mcp/knowledge", "tools/call",
+                {"name": "outline_collections_list", "arguments": {}},
+                headers=bridge_headers,
             )
             assert res.status_code == 200
             assert recorder.calls[-1][2] == "Bearer bob-out-tok"
+            res = await _mcp_jsonrpc(
+                client, "/mcp/knowledge", "tools/list",
+                headers={"Authorization": f"Bearer {legacy}"},
+            )
+            assert res.status_code == 401  # bridge records still need a forwarded email
 
             res = await _mcp_jsonrpc(
                 client, "/mcp/knowledge", "tools/list",
@@ -1038,3 +1055,14 @@ async def test_ui_issued_key_authenticates_mcp_and_revoke_blocks() -> None:
                     headers={"Authorization": f"Bearer {raw_key}"},
                 )
                 assert res.status_code == 401
+
+
+def test_import_existing_key_validation_and_stable_id() -> None:
+    rec = import_existing_key("existing-shared-token-0123", name="bridge", owner="Admin@Example.Internal")
+    assert rec.key_id == imported_key_id(" existing-shared-token-0123 ")
+    assert rec.key_id.startswith("imported-") and "existing" not in rec.key_id
+    assert rec.kind == "bridge" and rec.owner == "admin@example.internal"
+    assert rec.domains == ("pim", "knowledge", "home", "ops") and rec.scopes == ("read", "write")
+    for bad in ("short", "ilak.abcdefgh.secretsecretsecret"):
+        with pytest.raises(AccessKeyValidationError):
+            import_existing_key(bad, name="x", owner="a@b")

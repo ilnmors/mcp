@@ -15,7 +15,7 @@ import pytest
 from starlette.testclient import TestClient
 
 from ilnmors_mcp import transfers
-from ilnmors_mcp.access_keys import MemoryAccessKeyStore
+from ilnmors_mcp.access_keys import MemoryAccessKeyStore, import_existing_key
 from ilnmors_mcp.config import AppConfig, ServerConfig
 from ilnmors_mcp.server import build_app
 from test_access_keys import _issue_into
@@ -195,6 +195,8 @@ class Fixture:
 def fx() -> Any:
     upstream = MockUpstream()
     store = MemoryAccessKeyStore()
+    _bridge = import_existing_key(AUTH_TOKEN, name="bridge", owner="admin@example.internal")
+    store._rows[_bridge.key_id] = _bridge  # the shared test token is a stored bridge key
     keys: dict[str, dict[str, str]] = {}
     for name, owner, domains, scopes in [
         ("writer", "alice@example.internal", ("pim",), ("read", "write")),

@@ -10,7 +10,7 @@ from urllib.parse import parse_qs, quote
 import httpx
 from starlette.testclient import TestClient
 
-from ilnmors_mcp.access_keys import MemoryAccessKeyStore
+from ilnmors_mcp.access_keys import MemoryAccessKeyStore, import_existing_key
 from ilnmors_mcp.config import AppConfig, ServerConfig
 from ilnmors_mcp.server import build_app
 from test_access_keys import _issue_into
@@ -183,6 +183,8 @@ def test_bookmark_assets_list_get_delete_and_paging() -> None:
 
 def test_asset_upload_download_roundtrip_through_transfer_route() -> None:
     store = MemoryAccessKeyStore()
+    _bridge = import_existing_key(AUTH, name="bridge", owner="admin@example.internal")
+    store._rows[_bridge.key_id] = _bridge  # the shared test token is a stored bridge key
     keys: dict[str, str] = {}
     for name, scopes in [("writer", ("read", "write")), ("reader", ("read",))]:
         key, record = _issue_into(store, owner="alice@example.test", role="user", kind="personal",

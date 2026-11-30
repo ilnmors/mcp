@@ -95,6 +95,53 @@ def split_presented_key(raw: str | None) -> tuple[str, str] | None:
     return key_id, value
 
 
+IMPORTED_KEY_ID_PREFIX = "imported-"
+
+
+def imported_key_id(presented: str) -> str:
+    """Stable lookup id for an imported key that is not shaped like an issued key.
+
+    Existing bearer values (such as the former shared OpenWebUI token) can be stored as
+    records without changing the value clients send. The id is derived from the digest,
+    so the secret itself is never stored or revealed.
+    """
+    return IMPORTED_KEY_ID_PREFIX + hash_presented_key(presented.strip())[:24]
+
+
+def import_existing_key(
+    presented: str,
+    *,
+    name: str,
+    owner: str,
+    role: str = "admin",
+    kind: str = KIND_BRIDGE,
+    domains: Sequence[str] = ALLOWED_DOMAINS,
+    scopes: Sequence[str] = ALLOWED_SCOPES,
+) -> AccessKeyRecord:
+    """Build a record for an existing key value (only its digest is kept)."""
+    value = presented.strip()
+    if len(value) < 16 or len(value) > _MAX_PRESENTED_LEN or _has_control_chars(value):
+        raise AccessKeyValidationError("imported key must be 16-256 printable characters")
+    if split_presented_key(value) is not None:
+        raise AccessKeyValidationError("issued ilak keys are created through the UI, not imported")
+    if kind not in ALLOWED_KINDS:
+        raise AccessKeyValidationError(f"kind must be one of {ALLOWED_KINDS}")
+    if not set(domains) <= set(ALLOWED_DOMAINS) or not set(scopes) <= set(ALLOWED_SCOPES):
+        raise AccessKeyValidationError("unknown domain or scope")
+    return AccessKeyRecord(
+        key_id=imported_key_id(value),
+        prefix="imported",
+        key_digest=hash_presented_key(value),
+        name=name,
+        owner=owner.strip().lower(),
+        role=role,
+        kind=kind,
+        domains=tuple(domains),
+        scopes=tuple(scopes),
+        created_at=datetime.now(timezone.utc),
+    )
+
+
 def digest_matches(record: AccessKeyRecord, presented: str) -> bool:
     """Constant-time comparison of the stored digest against the presented key."""
     return hmac.compare_digest(record.key_digest, hash_presented_key(presented))

@@ -30,6 +30,7 @@ from .access_keys import (
     AccessKeyStore,
     PostgresAccessKeyStore,
     digest_matches,
+    imported_key_id,
     split_presented_key,
 )
 from .config import AppConfig, load_config, resolve_secret
@@ -199,28 +200,29 @@ class AuthAndUserContextMiddleware(BaseHTTPMiddleware):
 
         key_record: AccessKeyRecord | None = None
         if supplied and self.access_key_store is not None:
+            # With a key store every bearer value must be a stored record: an issued
+            # ilak key, or an imported existing value (looked up by its digest).
             parsed = split_presented_key(supplied)
-            if parsed is not None:
-                key_id, presented = parsed
-                record = await self.access_key_store.get(key_id)
-                if (
-                    record is None
-                    or not record.is_active()
-                    or not digest_matches(record, presented)
-                ):
-                    return JSONResponse({"error": "unauthorized"}, status_code=401)
-                key_record = record
-                domain = _mcp_domain(path)
-                if domain is not None and domain not in key_record.domains:
-                    return JSONResponse(
-                        {
-                            "error": (
-                                f"forbidden: the '{domain}' endpoint is not in this "
-                                "access key's domain scope"
-                            )
-                        },
-                        status_code=403,
-                    )
+            key_id, presented = parsed if parsed is not None else (imported_key_id(supplied), supplied)
+            record = await self.access_key_store.get(key_id)
+            if (
+                record is None
+                or not record.is_active()
+                or not digest_matches(record, presented)
+            ):
+                return JSONResponse({"error": "unauthorized"}, status_code=401)
+            key_record = record
+            domain = _mcp_domain(path)
+            if domain is not None and domain not in key_record.domains:
+                return JSONResponse(
+                    {
+                        "error": (
+                            f"forbidden: the '{domain}' endpoint is not in this "
+                            "access key's domain scope"
+                        )
+                    },
+                    status_code=403,
+                )
 
         if key_record is not None:
             if key_record.kind == "bridge":
@@ -259,7 +261,8 @@ class AuthAndUserContextMiddleware(BaseHTTPMiddleware):
                 )
             await self._touch_last_used(key_record)
         else:
-            expected = self.cfg.server.auth_token
+            # Shared-token fallback: only without a key store (local development).
+            expected = self.cfg.server.auth_token if self.access_key_store is None else None
             if expected:
                 if not supplied or not hmac.compare_digest(supplied, expected):
                     return JSONResponse({"error": "unauthorized"}, status_code=401)
@@ -506,7 +509,12 @@ def summarize_config(cfg: AppConfig) -> dict[str, Any]:
     ui_enabled = bool(cfg.server.ui_port is not None)
 
     warnings: list[str] = []
-    if not cfg.server.auth_token:
+    if cfg.database.is_configured():
+        if cfg.server.auth_token:
+            warnings.append(
+                "server.auth_token is ignored with a key store; import it with ilnmors-mcp-import-key"
+            )
+    elif not cfg.server.auth_token:
         warnings.append("server.auth_token is unset; /mcp/* endpoints have no bearer auth")
     if not cfg.server.require_user_header and not cfg.server.default_user:
         warnings.append(
@@ -540,7 +548,7 @@ def summarize_config(cfg: AppConfig) -> dict[str, Any]:
         "ui_bind": f"{cfg.server.effective_ui_host}:{cfg.server.ui_port}" if ui_enabled else None,
         "auth_mode": "openwebui-headers" if cfg.server.require_user_header else "local-single-user",
         "storage_mode": "postgresql" if cfg.database.is_configured() else "static",
-        "bearer_auth_enabled": bool(cfg.server.auth_token),
+        "bearer_auth_enabled": bool(cfg.server.auth_token) or cfg.database.is_configured(),
         "oidc_enabled": cfg.oidc.is_configured(),
         "secret_key_valid": secret_key_valid,
         "endpoints": enabled,
