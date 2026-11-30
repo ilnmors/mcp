@@ -1,12 +1,12 @@
 """Short model-visible entry instructions, independent of repository documents."""
 DOMAIN_SERVICES = {
     "pim": "OxiCloud=calendars/contacts/files; Kaneo=TODO/Kanban workspaces/projects/columns/tasks",
-    "knowledge": "Outline=wiki; BookStack=books/pages; Linkding=bookmarks; Immich=photos/albums",
+    "knowledge": "Outline=wiki; BookStack=books/pages; Linkding=bookmarks; Immich=photos/albums; Readur=OCR documents/labels",
     "home": "Sure=finance; Tandoor=recipes/meals/shopping; Mastodon=social posts",
     "ops": "Forgejo=Git/issues/releases; Prometheus=metrics; Loki=logs (admin only)",
 }
 SERVICE_DOMAINS = {service: domain for domain, services in {
-    "pim": ("oxicloud", "kaneo"), "knowledge": ("outline", "bookstack", "linkding", "immich"),
+    "pim": ("oxicloud", "kaneo"), "knowledge": ("outline", "bookstack", "linkding", "immich", "readur"),
     "home": ("sure", "tandoor", "mastodon"), "ops": ("forgejo", "prometheus", "loki"),
 }.items() for service in services}
 
@@ -25,8 +25,7 @@ def instructions(domain: str, compact: bool = True) -> str:
         if compact else "Use only the tools exposed by this server and their argument schemas. "
     )
     files = (
-        "For file transfer, discover oxicloud_file_transfer_info; Open WebUI attachments use the separately selected OxiCloud File Transfer toolkit. Never paste file base64 into chat. "
-        if domain == "pim" else ""
+        "Files: any service may offer transfers; discover <service>_<resource>_transfer_info_get (e.g. oxicloud_file_transfer_info_get; Open WebUI attachments use the OxiCloud File Transfer toolkit). Never paste file base64 into chat. "
     )
     return (
         f"Homelab {domain.upper()} usage. ERROR CONTRACT: a result with terminal=true ends tool use for this task. Make NO further tool calls, including search/health/file/chat tools; give a final answer explaining the blocker. "

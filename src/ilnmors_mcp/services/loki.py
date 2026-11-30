@@ -156,17 +156,17 @@ def register(mcp: Any, cfg: AppConfig, transport: httpx.AsyncBaseTransport | Non
             return f"Error querying Loki: {sanitize_error(exc)}"
 
     @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True))
-    async def loki_query_errors(host: str = "", unit: str = "", minutes: int = 30, limit: int = 30) -> str:
+    async def loki_errors_query(host: str = "", unit: str = "", minutes: int = 30, limit: int = 30) -> str:
         """Read recent error logs (admin-only; excludes private AI streams)."""
         return await _query_logs(host, unit, minutes, limit)
 
     @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True))
-    async def loki_query_logs(host: str = "", unit: str = "", contains: str = "", minutes: int = 30, limit: int = 30) -> str:
+    async def loki_logs_query(host: str = "", unit: str = "", contains: str = "", minutes: int = 30, limit: int = 30) -> str:
         """Read recent logs with an optional literal text filter; private AI streams excluded."""
         return await _query_logs(host, unit, minutes, limit, contains, False)
 
     @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True))
-    async def loki_query_logql(query: str, minutes: int = 30, limit: int = 30, step_seconds: int = 60) -> str:
+    async def loki_logql_query(query: str, minutes: int = 30, limit: int = 30, step_seconds: int = 60) -> str:
         """Run LogQL over recent logs/metrics, adding mandatory private-AI-stream exclusions to EVERY selector."""
         require_admin()
         try:

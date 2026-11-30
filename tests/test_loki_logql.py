@@ -42,8 +42,8 @@ def test_logql_uses_fixed_read_endpoint_tenant_and_guarded_query():
         assert int(request.url.params["start"]) < int(request.url.params["end"])
         return httpx.Response(200, json={"status": "success", "data": {"resultType": "matrix", "result": []}})
     with client_for(handler) as client:
-        result = json.loads(call(client, "loki_query_logql", {"query": 'sum(rate({job="system"}[5m]))'}))
+        result = json.loads(call(client, "loki_logql_query", {"query": 'sum(rate({job="system"}[5m]))'}))
         assert result["data"]["resultType"] == "matrix"
         assert result["ok"] is True
-        assert json.loads(call(client, "loki_query_logql", {"query": "1+1"}))["ok"] is False
+        assert json.loads(call(client, "loki_logql_query", {"query": "1+1"}))["ok"] is False
     assert len(seen) == 1

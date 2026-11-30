@@ -22,6 +22,7 @@ _PRIORITIES = frozenset({"no-priority", "low", "medium", "high", "urgent"})
 _SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 _MAX_TITLE_CHARS = 512
 _MAX_DESCRIPTION_CHARS = 20000
+_MAX_COMMENT_CHARS = 10000
 _MAX_ID_CHARS = 128
 
 
@@ -203,10 +204,12 @@ def _single_line(value: str, field: str, max_chars: int, *, required: bool = Fal
     return text
 
 
-def _description(value: str, field: str = "description") -> str:
+def _description(
+    value: str, field: str = "description", *, max_chars: int = _MAX_DESCRIPTION_CHARS
+) -> str:
     text = value or ""
-    if len(text) > _MAX_DESCRIPTION_CHARS:
-        raise ValueError(f"{field} exceeds {_MAX_DESCRIPTION_CHARS} characters.")
+    if len(text) > max_chars:
+        raise ValueError(f"{field} exceeds {max_chars} characters.")
     text = text.replace("\r\n", "\n").replace("\r", "\n")
     if "\x00" in text or any(ord(c) < 0x20 and c != "\n" and c != "\t" for c in text):
         raise ValueError(f"{field} contains binary control characters.")
@@ -253,6 +256,36 @@ def _task_summary(payload: Any) -> dict[str, Any]:
         "priority": payload.get("priority"),
         "dueDate": payload.get("dueDate"),
         "assigneeId": payload.get("userId") or payload.get("assigneeId"),
+    }
+
+
+def _comment_summary(payload: Any) -> dict[str, Any]:
+    """Normalize a comment row: the list route returns comments with an author
+    object, while create/update/delete return the stored activity row without one."""
+    if not isinstance(payload, dict):
+        return {"result": payload}
+    author = payload.get("user") if isinstance(payload.get("user"), dict) else {}
+    return {
+        "id": payload.get("id"),
+        "taskId": payload.get("taskId"),
+        "userId": payload.get("userId"),
+        "content": payload.get("content"),
+        "createdAt": payload.get("createdAt"),
+        "updatedAt": payload.get("updatedAt"),
+        "author": {"name": author.get("name"), "image": author.get("image")} if author else None,
+    }
+
+
+def _label_summary(payload: Any) -> dict[str, Any]:
+    if not isinstance(payload, dict):
+        return {"result": payload}
+    return {
+        "id": payload.get("id"),
+        "name": payload.get("name"),
+        "color": payload.get("color"),
+        "taskId": payload.get("taskId"),
+        "workspaceId": payload.get("workspaceId"),
+        "pendingDeletion": payload.get("pendingDeletion"),
     }
 
 
@@ -473,7 +506,7 @@ def register(mcp: Any, cfg: AppConfig, transport: httpx.AsyncBaseTransport | Non
         return _board_columns({"columns": raw} if isinstance(raw, list) else raw)
 
     @mcp.tool(annotations=_read_annotations())
-    async def kaneo_board_columns(project_id: str) -> str:
+    async def kaneo_board_columns_list(project_id: str) -> str:
         """Discover this project's real board columns and reserved planned/archived statuses before filtering tasks."""
         api_key, _ = await _get_user_auth(cfg)
         try:
@@ -792,7 +825,7 @@ def register(mcp: Any, cfg: AppConfig, transport: httpx.AsyncBaseTransport | Non
             return f"Error assigning Kaneo task: {sanitize_error(exc, (api_key,))}"
 
     @mcp.tool(annotations=_write_annotations(destructive=True, idempotent=True))
-    async def kaneo_task_set_due_date(task_id: str, due_date: str = "") -> str:
+    async def kaneo_task_due_date_set(task_id: str, due_date: str = "") -> str:
         """Set a task due date, or clear it when due_date is empty."""
         api_key, _ = await _get_user_auth(cfg)
         try:
@@ -828,5 +861,265 @@ def register(mcp: Any, cfg: AppConfig, transport: httpx.AsyncBaseTransport | Non
             )
         except Exception as exc:
             return f"Error deleting Kaneo task: {sanitize_error(exc, (api_key,))}"
+
+    @mcp.tool(annotations=_read_annotations())
+    async def kaneo_comments_list(task_id: str, offset: int = 0, limit: int = 50) -> str:
+        """List a Kaneo task's comments, oldest first, with author names (bounded local page; no backend paging)."""
+        api_key, _ = await _get_user_auth(cfg)
+        try:
+            tid = _single_line(task_id, "task_id", _MAX_ID_CHARS, required=True)
+            page_offset = max(0, min(int(offset), 1000))
+            page_limit = max(1, min(int(limit), 100))
+            async with _read_client(api_key) as client:
+                resp = await client.get(f"/api/comment/{quote(tid, safe='')}")
+                resp.raise_for_status()
+                raw = _response_json(resp) or []
+            rows = [
+                _comment_summary(row)
+                for row in (raw if isinstance(raw, list) else [])
+                if isinstance(row, dict)
+            ][:500]
+            page = rows[page_offset : page_offset + page_limit]
+            has_more = page_offset + len(page) < len(rows)
+            return format_json(
+                {
+                    "task_id": tid,
+                    "count": len(page),
+                    "total": len(rows),
+                    "offset": page_offset,
+                    "limit": page_limit,
+                    "has_more": has_more,
+                    "next_offset": page_offset + len(page) if has_more else None,
+                    "comments": page,
+                },
+                max_chars=max_chars,
+            )
+        except Exception as exc:
+            return f"Error querying Kaneo comments: {sanitize_error(exc, (api_key,))}"
+
+    @mcp.tool(annotations=_write_annotations(destructive=False, idempotent=False))
+    async def kaneo_comment_create(task_id: str, content: str) -> str:
+        """Add a comment to a Kaneo task (max 10000 characters) and return its ID."""
+        api_key, _ = await _get_user_auth(cfg)
+        try:
+            tid = _single_line(task_id, "task_id", _MAX_ID_CHARS, required=True)
+            text = _description(content, "content", max_chars=_MAX_COMMENT_CHARS)
+            if not text.strip():
+                raise ValueError("content is required.")
+            async with _client(api_key) as client:
+                resp = await client.post(
+                    f"/api/comment/{quote(tid, safe='')}", json={"content": text}
+                )
+                _check_write_response(resp, "create comment")
+                data = _response_json(resp) or {}
+            return format_json(
+                {"created": True, "task_id": tid, "comment": _comment_summary(data)},
+                max_chars=max_chars,
+            )
+        except Exception as exc:
+            return f"Error creating Kaneo comment: {sanitize_error(exc, (api_key,))}"
+
+    @mcp.tool(annotations=_write_annotations(destructive=True, idempotent=True))
+    async def kaneo_comment_update(comment_id: str, content: str) -> str:
+        """Edit a Kaneo comment's content; only the comment's author may edit it."""
+        api_key, _ = await _get_user_auth(cfg)
+        try:
+            cid = _single_line(comment_id, "comment_id", _MAX_ID_CHARS, required=True)
+            text = _description(content, "content", max_chars=_MAX_COMMENT_CHARS)
+            if not text.strip():
+                raise ValueError("content is required.")
+            async with _client(api_key) as client:
+                resp = await client.put(
+                    f"/api/comment/{quote(cid, safe='')}", json={"content": text}
+                )
+                _check_write_response(resp, "update comment")
+                data = _response_json(resp) or {}
+            return format_json(
+                {"updated": True, "comment": _comment_summary(data)},
+                max_chars=max_chars,
+            )
+        except Exception as exc:
+            return f"Error updating Kaneo comment: {sanitize_error(exc, (api_key,))}"
+
+    @mcp.tool(annotations=_write_annotations(destructive=True, idempotent=True))
+    async def kaneo_comment_delete(comment_id: str) -> str:
+        """Delete a Kaneo comment; only the comment's author may delete it."""
+        api_key, _ = await _get_user_auth(cfg)
+        try:
+            cid = _single_line(comment_id, "comment_id", _MAX_ID_CHARS, required=True)
+            async with _client(api_key) as client:
+                resp = await client.delete(f"/api/comment/{quote(cid, safe='')}")
+                _check_write_response(resp, "delete comment")
+                data = _response_json(resp) or {}
+            return format_json(
+                {"deleted": True, "comment": _comment_summary(data)},
+                max_chars=max_chars,
+            )
+        except Exception as exc:
+            return f"Error deleting Kaneo comment: {sanitize_error(exc, (api_key,))}"
+
+    @mcp.tool(annotations=_read_annotations())
+    async def kaneo_labels_list(workspace_id: str = "", offset: int = 0, limit: int = 50) -> str:
+        """List a workspace's Kaneo labels with their optional task attachment (bounded local page; no backend paging)."""
+        api_key, user_ws_id = await _get_user_auth(cfg)
+        try:
+            page_offset = max(0, min(int(offset), 1000))
+            page_limit = max(1, min(int(limit), 100))
+            async with _read_client(api_key) as client:
+                ws_id = await _resolve_workspace(client, workspace_id, user_ws_id)
+                resp = await client.get(f"/api/label/workspace/{quote(ws_id, safe='')}")
+                resp.raise_for_status()
+                raw = _response_json(resp) or []
+            rows = [
+                _label_summary(row)
+                for row in (raw if isinstance(raw, list) else [])
+                if isinstance(row, dict)
+            ][:500]
+            page = rows[page_offset : page_offset + page_limit]
+            has_more = page_offset + len(page) < len(rows)
+            return format_json(
+                {
+                    "workspace_id": ws_id,
+                    "count": len(page),
+                    "total": len(rows),
+                    "offset": page_offset,
+                    "limit": page_limit,
+                    "has_more": has_more,
+                    "next_offset": page_offset + len(page) if has_more else None,
+                    "labels": page,
+                },
+                max_chars=max_chars,
+            )
+        except Exception as exc:
+            return f"Error querying Kaneo labels: {sanitize_error(exc, (api_key,))}"
+
+    @mcp.tool(annotations=_write_annotations(destructive=False, idempotent=False))
+    async def kaneo_label_create(
+        name: str, color: str, workspace_id: str = "", task_id: str = ""
+    ) -> str:
+        """Create a Kaneo label in a workspace (name and color required), optionally attached to one task."""
+        api_key, user_ws_id = await _get_user_auth(cfg)
+        try:
+            label_name = _single_line(name, "name", 200, required=True)
+            label_color = _single_line(color, "color", 64, required=True)
+            attach_task = _single_line(task_id, "task_id", _MAX_ID_CHARS)
+            async with _client(api_key) as client:
+                ws_id = await _resolve_workspace(client, workspace_id, user_ws_id)
+                payload: dict[str, Any] = {
+                    "name": label_name,
+                    "color": label_color,
+                    "workspaceId": ws_id,
+                }
+                if attach_task:
+                    payload["taskId"] = attach_task
+                resp = await client.post("/api/label/", json=payload)
+                _check_write_response(resp, "create label")
+                data = _response_json(resp) or {}
+            return format_json(
+                {"created": True, "label": _label_summary(data)},
+                max_chars=max_chars,
+            )
+        except Exception as exc:
+            return f"Error creating Kaneo label: {sanitize_error(exc, (api_key,))}"
+
+    @mcp.tool(annotations=_write_annotations(destructive=True, idempotent=True))
+    async def kaneo_label_update(
+        label_id: str, name: str | None = None, color: str | None = None
+    ) -> str:
+        """Update a label's name and/or color, merging them over the current label before a full PUT."""
+        api_key, _ = await _get_user_auth(cfg)
+        try:
+            lid = _single_line(label_id, "label_id", _MAX_ID_CHARS, required=True)
+            if name is None and color is None:
+                raise ValueError("Provide at least one field to update.")
+            async with _client(api_key) as client:
+                current_resp = await client.get(f"/api/label/{quote(lid, safe='')}")
+                current_resp.raise_for_status()
+                current = _response_json(current_resp) or {}
+                if not isinstance(current, dict):
+                    raise ValueError("Upstream label response was not an object.")
+                payload = {
+                    "name": _single_line(
+                        name if name is not None else str(current.get("name") or ""),
+                        "name",
+                        200,
+                        required=True,
+                    ),
+                    "color": _single_line(
+                        color if color is not None else str(current.get("color") or ""),
+                        "color",
+                        64,
+                        required=True,
+                    ),
+                }
+                resp = await client.put(f"/api/label/{quote(lid, safe='')}", json=payload)
+                _check_write_response(resp, "update label")
+                data = _response_json(resp) or {}
+            return format_json(
+                {"updated": True, "label": _label_summary(data)},
+                max_chars=max_chars,
+            )
+        except Exception as exc:
+            return f"Error updating Kaneo label: {sanitize_error(exc, (api_key,))}"
+
+    @mcp.tool(annotations=_write_annotations(destructive=True, idempotent=True))
+    async def kaneo_label_delete(label_id: str) -> str:
+        """Delete a Kaneo label; a large workspace cascade may need the same request repeated (pending_deletion)."""
+        api_key, _ = await _get_user_auth(cfg)
+        try:
+            lid = _single_line(label_id, "label_id", _MAX_ID_CHARS, required=True)
+            async with _client(api_key) as client:
+                resp = await client.delete(f"/api/label/{quote(lid, safe='')}")
+                _check_write_response(resp, "delete label", allowed=(200, 202, 204))
+                data = _response_json(resp) or {}
+            summary = _label_summary(data)
+            pending = resp.status_code == 202 or bool(summary.get("pendingDeletion"))
+            return format_json(
+                {
+                    "deleted": resp.status_code != 202,
+                    "pending_deletion": pending,
+                    "label": summary,
+                },
+                max_chars=max_chars,
+            )
+        except Exception as exc:
+            return f"Error deleting Kaneo label: {sanitize_error(exc, (api_key,))}"
+
+    @mcp.tool(annotations=_write_annotations(destructive=True, idempotent=True))
+    async def kaneo_task_label_assign(label_id: str, task_id: str) -> str:
+        """Attach an existing Kaneo label to a task; both must belong to the same workspace."""
+        api_key, _ = await _get_user_auth(cfg)
+        try:
+            lid = _single_line(label_id, "label_id", _MAX_ID_CHARS, required=True)
+            tid = _single_line(task_id, "task_id", _MAX_ID_CHARS, required=True)
+            async with _client(api_key) as client:
+                resp = await client.put(
+                    f"/api/label/{quote(lid, safe='')}/task", json={"taskId": tid}
+                )
+                _check_write_response(resp, "assign label to task")
+                data = _response_json(resp) or {}
+            return format_json(
+                {"assigned": True, "task_id": tid, "label": _label_summary(data)},
+                max_chars=max_chars,
+            )
+        except Exception as exc:
+            return f"Error assigning Kaneo task label: {sanitize_error(exc, (api_key,))}"
+
+    @mcp.tool(annotations=_write_annotations(destructive=True, idempotent=True))
+    async def kaneo_task_label_remove(label_id: str) -> str:
+        """Detach a Kaneo label from the task it is currently attached to."""
+        api_key, _ = await _get_user_auth(cfg)
+        try:
+            lid = _single_line(label_id, "label_id", _MAX_ID_CHARS, required=True)
+            async with _client(api_key) as client:
+                resp = await client.delete(f"/api/label/{quote(lid, safe='')}/task")
+                _check_write_response(resp, "remove task label")
+                data = _response_json(resp) or {}
+            return format_json(
+                {"removed": True, "label": _label_summary(data)},
+                max_chars=max_chars,
+            )
+        except Exception as exc:
+            return f"Error removing Kaneo task label: {sanitize_error(exc, (api_key,))}"
 
     return True

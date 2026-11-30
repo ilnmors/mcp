@@ -510,7 +510,7 @@ def test_food_and_unit_search_payload_and_per_user_tokens() -> None:
         foods = _json_call(
             client,
             "alice@example.internal",
-            "tandoor_food_search",
+            "tandoor_foods_search",
             {"query": "flour", "limit": 5},
         )
         assert foods == {"ok": True, "count": 1, "page": 1, "page_size": 5, "total": 1,
@@ -525,7 +525,7 @@ def test_food_and_unit_search_payload_and_per_user_tokens() -> None:
         }
 
         units = _json_call(
-            client, "bob@example.internal", "tandoor_unit_search", {"limit": 5}
+            client, "bob@example.internal", "tandoor_units_search", {"limit": 5}
         )
         assert units == {
             "ok": True,
@@ -590,7 +590,7 @@ def test_redirects_are_refused_for_reads_and_writes() -> None:
         assert "redirect refused" in write
 
         search = _error_call(
-            client, "alice@example.internal", "tandoor_food_search", {"query": "x"}
+            client, "alice@example.internal", "tandoor_foods_search", {"query": "x"}
         )
         assert "redirect refused" in search
 
@@ -639,7 +639,7 @@ def test_structured_tool_annotations_and_schema_are_discoverable() -> None:
         )
         tools = {tool["name"]: tool for tool in resp.json()["result"]["tools"]}
 
-        for name in ("tandoor_food_search", "tandoor_unit_search", "tandoor_recipe_get"):
+        for name in ("tandoor_foods_search", "tandoor_units_search", "tandoor_recipe_get"):
             annotations = tools[name]["annotations"]
             assert annotations["readOnlyHint"] is True
             assert annotations["destructiveHint"] is False

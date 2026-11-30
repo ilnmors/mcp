@@ -391,12 +391,12 @@ async def test_read_only_key_listing_and_mutation_denial_before_upstream() -> No
             assert res.status_code == 200
             names = [t["name"] for t in res.json()["result"]["tools"]]
             assert "outline_collections_list" in names
-            assert "outline_documents_create" not in names  # write tool hidden
+            assert "outline_document_create" not in names  # write tool hidden
 
             upstream_calls_before = len(recorder.calls)
             res = await _mcp_jsonrpc(
                 client, "/mcp/knowledge", "tools/call",
-                {"name": "outline_documents_create", "arguments": {"title": "nope"}},
+                {"name": "outline_document_create", "arguments": {"title": "nope"}},
                 headers=headers,
             )
             assert res.status_code == 200
@@ -431,10 +431,10 @@ async def test_read_only_key_listing_and_mutation_denial_before_upstream() -> No
             headers = {"Authorization": f"Bearer {presented_w}"}
             res = await _mcp_jsonrpc(client, "/mcp/knowledge", "tools/list", headers=headers)
             names = [t["name"] for t in res.json()["result"]["tools"]]
-            assert "outline_documents_create" in names
+            assert "outline_document_create" in names
             res = await _mcp_jsonrpc(
                 client, "/mcp/knowledge", "tools/call",
-                {"name": "outline_documents_create", "arguments": {"title": "doc"}},
+                {"name": "outline_document_create", "arguments": {"title": "doc"}},
                 headers=headers,
             )
             assert res.json()["result"]["isError"] is not True

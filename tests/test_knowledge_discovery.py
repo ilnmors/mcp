@@ -60,8 +60,8 @@ def test_outline_document_list_and_search_filters_with_offset_pages() -> None:
     with TestClient(build_app(_config(), transport=httpx.MockTransport(handler))) as client:
         listed1 = json.loads(_call(client, "outline_documents_list", {"collection_id": "col", "parent_document_id": "parent", "limit": 1, "offset": 0}))
         listed2 = json.loads(_call(client, "outline_documents_list", {"collection_id": "col", "parent_document_id": "parent", "limit": 1, "offset": 1}))
-        searched1 = json.loads(_call(client, "outline_search", {"query": "needle", "collection_id": "col", "document_id": "parent", "limit": 1, "offset": 0}))
-        searched2 = json.loads(_call(client, "outline_search", {"query": "needle", "collection_id": "col", "document_id": "parent", "limit": 1, "offset": 1}))
+        searched1 = json.loads(_call(client, "outline_documents_search", {"query": "needle", "collection_id": "col", "document_id": "parent", "limit": 1, "offset": 0}))
+        searched2 = json.loads(_call(client, "outline_documents_search", {"query": "needle", "collection_id": "col", "document_id": "parent", "limit": 1, "offset": 1}))
     assert listed1["documents"][0]["id"] == "d0" and listed2["documents"][0]["id"] == "d1"
     assert listed1["next_offset"] == 1 and listed2["has_more"] is True
     assert searched1["results"][0]["id"] == "s0" and searched2["results"][0]["id"] == "s1"
@@ -104,9 +104,9 @@ def test_bookstack_offset_pages_url_slug_lookup_and_bounded_tree() -> None:
         books2 = json.loads(_call(client, "bookstack_books_list", {"count": 1, "offset": 1}))
         pages1 = json.loads(_call(client, "bookstack_pages_list", {"book_id": 9, "count": 1, "offset": 0}))
         pages2 = json.loads(_call(client, "bookstack_pages_list", {"book_id": 9, "count": 1, "offset": 1}))
-        found = json.loads(_call(client, "bookstack_page_find", {"url": "http://bookstack.test/books/knowledge/page/setup"}))
-        tree = json.loads(_call(client, "bookstack_book_tree", {"book_id": 9, "max_pages": 2}))
-        unsafe = _call(client, "bookstack_page_find", {"url": "http://evil.test/books/knowledge/page/setup"})
+        found = json.loads(_call(client, "bookstack_pages_find", {"url": "http://bookstack.test/books/knowledge/page/setup"}))
+        tree = json.loads(_call(client, "bookstack_book_tree_get", {"book_id": 9, "max_pages": 2}))
+        unsafe = _call(client, "bookstack_pages_find", {"url": "http://evil.test/books/knowledge/page/setup"})
     assert books1["books"][0]["name"] == "book-0" and books2["books"][0]["name"] == "book-1"
     assert books1["next_offset"] == 1 and books2["has_more"] is True
     assert pages1["pages"][0]["name"] == "page-0" and pages2["pages"][0]["name"] == "page-1"
@@ -132,11 +132,11 @@ def test_linkding_search_and_tags_follow_drfcursor_offsets_and_archive_path() ->
         return httpx.Response(404)
 
     with TestClient(build_app(_config(), transport=httpx.MockTransport(handler))) as client:
-        first = json.loads(_call(client, "linkding_search", {"query": "mcp", "tag": "docs", "limit": 1}))
-        second = json.loads(_call(client, "linkding_search", {"query": "mcp", "tag": "docs", "limit": 1, "offset": first["next_offset"]}))
+        first = json.loads(_call(client, "linkding_bookmarks_search", {"query": "mcp", "tag": "docs", "limit": 1}))
+        second = json.loads(_call(client, "linkding_bookmarks_search", {"query": "mcp", "tag": "docs", "limit": 1, "offset": first["next_offset"]}))
         tag1 = json.loads(_call(client, "linkding_tags_list", {"limit": 1}))
         tag2 = json.loads(_call(client, "linkding_tags_list", {"limit": 1, "offset": tag1["next_offset"]}))
-        archived = json.loads(_call(client, "linkding_search", {"archived": True, "limit": 1}))
+        archived = json.loads(_call(client, "linkding_bookmarks_search", {"archived": True, "limit": 1}))
     assert first["bookmarks"][0]["title"] == "bookmark-0" and first["next_offset"] == 2
     assert second["bookmarks"][0]["title"] == "bookmark-2" and second["has_more"] is False
     assert tag1["tags"][0]["name"] == "tag-0" and tag1["next_offset"] == 2
@@ -157,7 +157,7 @@ def test_malformed_discovery_responses_are_errors_not_empty_results() -> None:
     with TestClient(build_app(_config(), transport=httpx.MockTransport(handler))) as client:
         outline = _call(client, "outline_documents_list", {})
         bookstack = _call(client, "bookstack_books_list", {})
-        linkding = _call(client, "linkding_search", {})
+        linkding = _call(client, "linkding_bookmarks_search", {})
     assert "Error listing Outline documents" in outline and '"documents": []' not in outline
     assert "Error listing BookStack books" in bookstack and '"books": []' not in bookstack
     assert "Error searching Linkding" in linkding and '"bookmarks": []' not in linkding

@@ -28,10 +28,10 @@ def _call(client, name, args, user="alice", error=False):
 
 
 @pytest.mark.parametrize("name,key,filters,expected", [
-    ("sure_accounts_summary", "accounts", {}, {}),
+    ("sure_accounts_summary_get", "accounts", {}, {}),
     ("sure_transactions_query", "transactions", {"account_id": "acc", "category": "cat", "nature": "expense", "search": "shop"},
         {"account_id": "acc", "category_id": "cat", "type": "expense", "search": "shop"}),
-    ("sure_account_balances", "balances", {"account_id": "acc", "currency": "usd", "start_date": "2026-11-01"},
+    ("sure_account_balances_list", "balances", {"account_id": "acc", "currency": "usd", "start_date": "2026-11-01"},
         {"account_id": "acc", "currency": "USD", "start_date": "2026-11-01"}),
     ("sure_budgets_list", "budgets", {"start_date": "2026-11-01", "end_date": "2026-11-30"},
         {"start_date": "2026-11-01", "end_date": "2026-11-30"})])
@@ -60,7 +60,7 @@ def test_rest_two_pages_and_separate_user_keys(name, key, filters, expected):
     assert seen == ["alice-key", "alice-key", "bob-key", "bob-key"]
 
 
-@pytest.mark.parametrize("name,upstream,key", [("sure_accounts_summary", "get_accounts", "accounts"),
+@pytest.mark.parametrize("name,upstream,key", [("sure_accounts_summary_get", "get_accounts", "accounts"),
     ("sure_transactions_query", "get_transactions", "transactions")])
 def test_mcp_native_tool_names_and_page_size(name, upstream, key):
     def handler(req):
@@ -84,7 +84,7 @@ def test_mcp_native_tool_names_and_page_size(name, upstream, key):
 def test_mcp_errors_are_not_success_or_connection_health(payload):
     transport = httpx.MockTransport(lambda req: httpx.Response(200, json=payload))
     with TestClient(build_app(_cfg("mcp"), transport=transport)) as client:
-        result = _call(client, "sure_accounts_summary", {}, error=True)
+        result = _call(client, "sure_accounts_summary_get", {}, error=True)
     assert result["ok"] is False and "private-response" not in json.dumps(result)
     health = asyncio.run(check_connection(_cfg("mcp"), "sure", {"token": "alice-key"}, transport=transport))
     assert health == {"ok": False, "status": "error", "http_status": 200}

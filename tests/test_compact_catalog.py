@@ -84,7 +84,7 @@ def test_compact_initial_schema_budget_and_full_mode_registry_remain_intact():
 
 def test_compact_dispatch_refuses_wrong_route_domain_and_recursion_without_http():
     with TestClient(build_app(_cfg(), compact_catalog=True, transport=httpx.MockTransport(_no_http))) as client:
-        for router, target in (("service_read", "outline_documents_create"), ("service_write", "outline_collections_list"),
+        for router, target in (("service_read", "outline_document_create"), ("service_write", "outline_collections_list"),
             ("service_read", "tandoor_recipe_get"), ("service_read", "service_read"), ("service_write", "service_write"),
             ("service_read", "tools_search"), ("service_read", "mcp_health_check")):
             _call(client, "knowledge", router, {"tool_name": target, "arguments": {}}, error=True)
@@ -96,7 +96,7 @@ def test_kaneo_discovery_identifies_kanban_without_dumping_every_schema():
         search = next(tool for tool in visible if tool["name"] == "tools_search")
         assert "kaneo=TODO/Kanban" in search["description"]
         broad = _body(_call(client, "pim", "tools_search", {"query": "kaneo", "limit": 10}))
-        assert broad["matched"] == 14
+        assert broad["matched"] == 24
         assert all(t["name"].startswith("kaneo_") and "inputSchema" not in t for t in broad["tools"])
         typo = _body(_call(client, "pim", "tools_search", {"query": "kanoe", "limit": 10}))
         assert typo["tools"] == broad["tools"]
@@ -116,11 +116,11 @@ def test_compact_success_calls_upstream_once_and_preserves_native_result_shape()
     cfg = _cfg()
     with TestClient(build_app(cfg, compact_catalog=False, transport=httpx.MockTransport(handler))) as client:
         native_read = _call(client, "knowledge", "outline_collections_list", {})
-        native_write = _call(client, "knowledge", "outline_documents_create", {"title": "New"})
+        native_write = _call(client, "knowledge", "outline_document_create", {"title": "New"})
     calls.clear()
     with TestClient(build_app(cfg, compact_catalog=True, transport=httpx.MockTransport(handler))) as client:
         read = _call(client, "knowledge", "service_read", {"tool_name": "outline_collections_list", "arguments": {}})
-        write = _call(client, "knowledge", "service_write", {"tool_name": "outline_documents_create", "arguments": {"title": "New"}})
+        write = _call(client, "knowledge", "service_write", {"tool_name": "outline_document_create", "arguments": {"title": "New"}})
     assert calls == ["/api/collections.list", "/api/documents.create"]
     assert read == native_read and write == native_write
     assert "content" not in _body(read) and "content" not in _body(write)
@@ -136,10 +136,10 @@ def test_compact_read_key_hides_writes_and_denies_dispatch_and_other_domains():
         assert {tool["name"] for tool in listed} == COMPACT - {"service_write"}
         found = _body(_call(client, "knowledge", "tools_search", {"query": "outline", "include_schema": False, "limit": 10}, key))
         assert found["tools"] and all(tool["annotations"]["readOnlyHint"] for tool in found["tools"])
-        assert "outline_documents_create" not in {tool["name"] for tool in found["tools"]}
-        denied = _body(_call(client, "knowledge", "service_write", {"tool_name": "outline_documents_create", "arguments": {"title": "No"}}, key, error=True))
+        assert "outline_document_create" not in {tool["name"] for tool in found["tools"]}
+        denied = _body(_call(client, "knowledge", "service_write", {"tool_name": "outline_document_create", "arguments": {"title": "No"}}, key, error=True))
         assert denied["ok"] is False and denied["error"] == "forbidden"
-        _call(client, "knowledge", "service_read", {"tool_name": "outline_documents_create", "arguments": {"title": "No"}}, key, error=True)
+        _call(client, "knowledge", "service_read", {"tool_name": "outline_document_create", "arguments": {"title": "No"}}, key, error=True)
         _rpc(client, "home", "tools/list", key=key, status=403)
         _rpc(client, "ops", "tools/list", key=key, status=403)
 

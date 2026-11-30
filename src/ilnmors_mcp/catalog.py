@@ -120,6 +120,23 @@ SERVICE_CATALOG: dict[str, ServiceSpec] = {
             ),
         ),
     ),
+    "readur": ServiceSpec(
+        name="readur",
+        label="Readur",
+        domain="knowledge",
+        description="Search, read, OCR, label, upload, and download documents",
+        admin_only=False,
+        fields=(
+            FieldSpec(
+                name="api_key",
+                label="Personal API Key",
+                secret=True,
+                required=True,
+                placeholder="readur_pat_...",
+                hint="Create a personal API key in Readur after signing in (Settings > API keys).",
+            ),
+        ),
+    ),
     "bookstack": ServiceSpec(
         name="bookstack",
         label="BookStack",
@@ -354,6 +371,12 @@ async def test_service_connection(
                 cfg.server, base_url=base_url, headers=headers, follow_redirects=False, transport=transport
             ) as client:
                 resp = await client.post("/api/auth.info", json={}, timeout=timeout)
+        elif service == "readur":
+            headers = {"Authorization": f"Bearer {creds['api_key']}"}
+            async with make_async_client(
+                cfg.server, base_url=base_url, headers=headers, follow_redirects=False, transport=transport
+            ) as client:
+                resp = await client.get("/api/auth/me", timeout=timeout)
         elif service == "bookstack":
             headers = {"Authorization": f"Token {creds['token_id']}:{creds['token_secret']}"}
             async with make_async_client(

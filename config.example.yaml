@@ -85,6 +85,10 @@ services:
   immich:
     base_url: "http://host.containers.internal:2283"
 
+  readur:
+    # App host port (not the container's internal port); personal API key per user.
+    base_url: "http://host.containers.internal:8011"
+
   # --- /mcp/home ---
   sure:
     base_url: "http://host.containers.internal:3006"

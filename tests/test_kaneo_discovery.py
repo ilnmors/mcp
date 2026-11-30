@@ -53,7 +53,7 @@ def test_valid_empty_status_and_invalid_status_are_distinct():
         assert request.url.params["status"] == "done"
         return httpx.Response(200, json={"data": {"columns": []}, "pagination": {"total": 0}})
     with client_for(handler) as client:
-        discovery = call(client, "kaneo_board_columns", project_id="p1")
+        discovery = call(client, "kaneo_board_columns_list", project_id="p1")
         assert [c["slug"] for c in discovery["columns"]] == ["todo", "done"]
         assert {v["slug"] for v in discovery["virtual_statuses"]} == {"planned", "archived"}
         empty = call(client, "kaneo_tasks_list", project_id="p1", status="Done")

@@ -193,38 +193,38 @@ def test_knowledge_adapters_all() -> None:
     app = build_app(_make_full_cfg(), transport=httpx.MockTransport(_all_mock_handler))
     with TestClient(app) as client:
         assert "Homelab" in _call(client, "/mcp/knowledge", "outline_collections_list", {})
-        assert "MCP Guide" in _call(client, "/mcp/knowledge", "outline_search", {"query": "MCP"})
-        assert "Read-only first" in _call(client, "/mcp/knowledge", "outline_get_document", {"document_id": "doc1"})
-        assert "required" in _call(client, "/mcp/knowledge", "outline_get_document", {"document_id": "  "})
+        assert "MCP Guide" in _call(client, "/mcp/knowledge", "outline_documents_search", {"query": "MCP"})
+        assert "Read-only first" in _call(client, "/mcp/knowledge", "outline_document_get", {"document_id": "doc1"})
+        assert "required" in _call(client, "/mcp/knowledge", "outline_document_get", {"document_id": "  "})
 
         assert "Network Map" in _call(client, "/mcp/knowledge", "bookstack_search", {"query": "Network"})
-        bs_page = _call(client, "/mcp/knowledge", "bookstack_get_page", {"page_id": 42})
+        bs_page = _call(client, "/mcp/knowledge", "bookstack_page_get", {"page_id": 42})
         assert "vmm & app <LAN>" in bs_page
 
-        assert "FastMCP Docs" in _call(client, "/mcp/knowledge", "linkding_search", {"tag": "mcp", "unread_only": True})
+        assert "FastMCP Docs" in _call(client, "/mcp/knowledge", "linkding_bookmarks_search", {"tag": "mcp", "unread_only": True})
 
-        assert "Seoul" in _call(client, "/mcp/knowledge", "immich_search_smart", {"query": "seoul"})
+        assert "Seoul" in _call(client, "/mcp/knowledge", "immich_assets_search", {"query": "seoul"})
         assert "Jeju 2026" in _call(client, "/mcp/knowledge", "immich_albums_list", {})
-        assert "1245" in _call(client, "/mcp/knowledge", "immich_statistics", {})
+        assert "1245" in _call(client, "/mcp/knowledge", "immich_statistics_get", {})
 
 
 def test_home_adapters_all() -> None:
     app = build_app(_make_full_cfg("mcp"), transport=httpx.MockTransport(_all_mock_handler))
     with TestClient(app) as client:
-        assert "KB Checking" in _call(client, "/mcp/home", "sure_accounts_summary", {})
+        assert "KB Checking" in _call(client, "/mcp/home", "sure_accounts_summary_get", {})
         assert "GS25" in _call(client, "/mcp/home", "sure_transactions_query", {"search": "GS25"})
 
         assert "Doenjang Jjigae" in _call(client, "/mcp/home", "tandoor_recipes_search", {"query": "Doenjang"})
         assert "Simmer 15m" in _call(client, "/mcp/home", "tandoor_recipe_get", {"recipe_id": 10})
-        assert "Dinner" in _call(client, "/mcp/home", "tandoor_mealplan_list", {"from_date": "2026-11-28", "to_date": "2026-11-30"})
-        assert "Tofu" in _call(client, "/mcp/home", "tandoor_shopping_list", {"checked": False})
+        assert "Dinner" in _call(client, "/mcp/home", "tandoor_mealplans_list", {"from_date": "2026-11-28", "to_date": "2026-11-30"})
+        assert "Tofu" in _call(client, "/mcp/home", "tandoor_shopping_entries_list", {"checked": False})
 
         assert "Linux & Surface!" in _call(client, "/mcp/home", "mastodon_search", {"query": "Surface"})
-        assert 'Saved \\"post\\"' in _call(client, "/mcp/home", "mastodon_bookmarks", {})
+        assert 'Saved \\"post\\"' in _call(client, "/mcp/home", "mastodon_bookmarks_list", {})
 
     app_rest = build_app(_make_full_cfg("rest"), transport=httpx.MockTransport(_all_mock_handler))
     with TestClient(app_rest) as client:
-        assert "REST Checking" in _call(client, "/mcp/home", "sure_accounts_summary", {})
+        assert "REST Checking" in _call(client, "/mcp/home", "sure_accounts_summary_get", {})
         assert "REST GS25" in _call(client, "/mcp/home", "sure_transactions_query", {"search": "GS25"})
 
 
@@ -233,16 +233,16 @@ def test_ops_adapters_all() -> None:
     with TestClient(app) as client:
         assert "il/mcp" in _call(client, "/mcp/ops", "forgejo_repos_list", {})
         assert "Add tests" in _call(client, "/mcp/ops", "forgejo_issues_list", {"owner": "il", "repo": "mcp"})
-        commits = _call(client, "/mcp/ops", "forgejo_commits_recent", {"owner": "il", "repo": "mcp"})
+        commits = _call(client, "/mcp/ops", "forgejo_commits_list", {"owner": "il", "repo": "mcp"})
         assert "feat(mcp): init" in commits
 
         assert "vector" in _call(client, "/mcp/ops", "prometheus_query", {"promql": "up"})
-        assert '"count": 0' in _call(client, "/mcp/ops", "prometheus_alerts", {})
-        down = _call(client, "/mcp/ops", "prometheus_targets_down", {})
+        assert '"count": 0' in _call(client, "/mcp/ops", "prometheus_alerts_list", {})
+        down = _call(client, "/mcp/ops", "prometheus_down_targets_list", {})
         assert "blackbox" in down and "vmm" not in down
 
         # Default excluded units (openwebui, quartermaster) AND custom (vaultwarden) must all be blocked
-        assert "excluded" in _call(client, "/mcp/ops", "loki_query_errors", {"unit": "quartermaster"}).lower()
-        assert "excluded" in _call(client, "/mcp/ops", "loki_query_errors", {"unit": "vaultwarden"}).lower()
-        loki_ok = _call(client, "/mcp/ops", "loki_query_errors", {"host": "infra", "unit": "caddy"})
+        assert "excluded" in _call(client, "/mcp/ops", "loki_errors_query", {"unit": "quartermaster"}).lower()
+        assert "excluded" in _call(client, "/mcp/ops", "loki_errors_query", {"unit": "vaultwarden"}).lower()
+        loki_ok = _call(client, "/mcp/ops", "loki_errors_query", {"host": "infra", "unit": "caddy"})
         assert "ERROR upstream timeout" in loki_ok

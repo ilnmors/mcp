@@ -151,23 +151,23 @@ def _call_pim(client: TestClient, name: str, arguments: dict) -> str:
 def test_oxicloud_caldav_carddav_discovery_and_streaming_guards() -> None:
     app = build_app(_make_pim_cfg(), transport=httpx.MockTransport(_pim_mock_handler))
     with TestClient(app) as client:
-        cal = _call_pim(client, "oxicloud_calendar_list", {"start_date": "2026-11-27", "end_date": "2026-11-30"})
+        cal = _call_pim(client, "oxicloud_events_list", {"start_date": "2026-11-27", "end_date": "2026-11-30"})
         assert "Homelab Backup Check" in cal
 
         contacts = _call_pim(client, "oxicloud_contacts_search", {"query": "minji"})
         assert "Kim Minji" in contacts
         assert "010-9999-0000" in contacts
 
-        nested = _call_pim(client, "oxicloud_files_read_text", {"path": "notes/2026/todo.md"})
+        nested = _call_pim(client, "oxicloud_file_text_read", {"path": "notes/2026/todo.md"})
         assert "Ship ilnmors-mcp" in nested
 
-        oversized_stream = _call_pim(client, "oxicloud_files_read_text", {"path": "notes/huge.txt"})
+        oversized_stream = _call_pim(client, "oxicloud_file_text_read", {"path": "notes/huge.txt"})
         assert "exceeds limit 1024" in oversized_stream
 
-        oversized_hdr = _call_pim(client, "oxicloud_files_read_text", {"path": "notes/declared-huge.txt"})
+        oversized_hdr = _call_pim(client, "oxicloud_file_text_read", {"path": "notes/declared-huge.txt"})
         assert "exceeds limit 1024" in oversized_hdr
 
-        binary_refused = _call_pim(client, "oxicloud_files_read_text", {"path": "photos/cat.png"})
+        binary_refused = _call_pim(client, "oxicloud_file_text_read", {"path": "photos/cat.png"})
         assert "not an allowed text file extension" in binary_refused
 
 

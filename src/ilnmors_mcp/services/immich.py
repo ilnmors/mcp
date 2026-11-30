@@ -1,14 +1,17 @@
-"""Immich adapter (per-user isolated): search, albums, and asset write operations."""
+"""Immich adapter (per-user isolated): search, albums, people, shared links, and asset media."""
 
 from __future__ import annotations
 
+import base64
 import re
+from collections.abc import AsyncIterator
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 
 import httpx
-from mcp.types import ToolAnnotations
+from mcp.types import CallToolResult, ImageContent, ToolAnnotations
 
+from .. import transfers
 from ..config import AppConfig, resolve_secret
 from ..context import PermissionDeniedError, require_user_email
 from ..http_client import make_async_client
@@ -22,10 +25,18 @@ _MAX_LIMIT = 100
 _MAX_OFFSET = 1_000_000
 _MAX_TIMELINE_LIMIT = 500
 _MAX_BUCKET_LIMIT = 500
+_MAX_PASSWORD = 256
+_MAX_PREVIEW_BYTES = 300_000
 _VISIBILITIES = frozenset({"archive", "timeline", "hidden", "locked"})
 _ORDERS = frozenset({"asc", "desc"})
 _ORDER_BY = frozenset({"takenAt", "createdAt"})
 _TIME_BUCKET_RE = re.compile(r"^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z?)?$")
+_DATETIME_RE = re.compile(
+    r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2})?$"
+)
+_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_PREVIEW_SIZES = frozenset({"thumbnail", "preview"})
+_THUMB_SIZES = frozenset({"thumbnail", "preview", "fullsize"})
 
 _READ = ToolAnnotations(
     readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=True
@@ -244,6 +255,64 @@ def _clean_time_bucket(value: str) -> str:
     return cleaned
 
 
+def _clean_datetime(value: str, label: str) -> str:
+    """Validate an ISO 8601 date-time (Immich upload/expiry fields)."""
+    cleaned = value.strip()
+    if not cleaned or len(cleaned) > _MAX_DATE or not _DATETIME_RE.match(cleaned):
+        raise ValueError(
+            f"{label} must be an ISO date-time like 2024-01-01T00:00:00.000Z."
+        )
+    return cleaned
+
+
+def _clean_date(value: str, label: str) -> str:
+    """Validate a plain calendar date (person birth date)."""
+    cleaned = value.strip()
+    if not cleaned or len(cleaned) > _MAX_DATE or not _DATE_RE.match(cleaned):
+        raise ValueError(f"{label} must be a date like 1990-01-31.")
+    return cleaned
+
+
+def _clean_filename(value: str | None) -> str | None:
+    """Reduce a caller-supplied upload filename to one safe component."""
+    if not value:
+        return None
+    cleaned = value.replace("\\", "/").rsplit("/", 1)[-1]
+    cleaned = "".join(
+        ch for ch in cleaned if ord(ch) >= 0x20 and ch != "\x7f" and ch not in '"\r\n'
+    ).strip()
+    return cleaned[:255] or None
+
+
+def _flag_param(value: Any) -> bool:
+    return str(value or "").strip().lower() in ("true", "1", "yes")
+
+
+def _empty_chunks() -> AsyncIterator[bytes]:
+    async def iterator() -> AsyncIterator[bytes]:
+        if False:  # pragma: no cover
+            yield b""
+
+    return iterator()
+
+
+def _parse_disposition_filename(value: str | None) -> str | None:
+    """Extract a filename from an upstream Content-Disposition header."""
+    if not value:
+        return None
+    match = re.search(r"filename\*=(?:utf-8|UTF-8)''([^;]+)", value)
+    if match:
+        try:
+            decoded = unquote(match.group(1).strip())
+        except (ValueError, UnicodeError):
+            decoded = match.group(1).strip()
+        return decoded[:255] or None
+    match = re.search(r'filename="([^";]+)"', value)
+    if match:
+        return match.group(1).strip()[:255] or None
+    return None
+
+
 def _timeline_params(
     album_id: str,
     person_id: str,
@@ -288,6 +357,12 @@ def _album_summary(album: dict[str, Any]) -> dict[str, Any]:
 
 
 def _membership_results(album_id: str, requested: list[str], data: Any) -> dict[str, Any]:
+    return _bulk_results("album_id", album_id, requested, data)
+
+
+def _bulk_results(
+    id_label: str, identifier: str, requested: list[str], data: Any
+) -> dict[str, Any]:
     results = []
     if isinstance(data, list):
         for item in data[: len(requested)]:
@@ -300,10 +375,27 @@ def _membership_results(album_id: str, requested: list[str], data: Any) -> dict[
                     }
                 )
     return {
-        "album_id": album_id,
+        id_label: identifier,
         "requested": len(requested),
         "succeeded": sum(1 for item in results if item.get("success")),
         "results": results,
+    }
+
+
+def _shared_link_summary(link: dict[str, Any]) -> dict[str, Any]:
+    album = link.get("album") if isinstance(link.get("album"), dict) else {}
+    assets = link.get("assets")
+    return {
+        "id": link.get("id"),
+        "type": link.get("type"),
+        "description": link.get("description"),
+        "expires_at": link.get("expiresAt"),
+        "created_at": link.get("createdAt"),
+        "allow_download": link.get("allowDownload"),
+        "allow_upload": link.get("allowUpload"),
+        "album_id": album.get("id"),
+        "asset_count": len(assets) if isinstance(assets, list) else None,
+        "key": link.get("key"),
     }
 
 
@@ -318,7 +410,7 @@ def register(mcp: Any, cfg: AppConfig, transport: httpx.AsyncBaseTransport | Non
         return {"x-api-key": api_key, "Accept": "application/json"}
 
     @mcp.tool(annotations=_READ)
-    async def immich_search_smart(query: str, page: int = 1, size: int = 12) -> str:
+    async def immich_assets_search(query: str, page: int = 1, size: int = 12) -> str:
         """Semantic CLIP search across the logged-in user's Immich photos/videos (read-only)."""
         api_key = await _get_user_key(cfg)
         try:
@@ -364,7 +456,7 @@ def register(mcp: Any, cfg: AppConfig, transport: httpx.AsyncBaseTransport | Non
             return f"Error listing Immich albums: {sanitize_error(exc, (api_key,))}"
 
     @mcp.tool(annotations=_READ)
-    async def immich_album_assets(album_id: str, size: int = 50, cursor: str = "") -> str:
+    async def immich_album_assets_list(album_id: str, size: int = 50, cursor: str = "") -> str:
         """List assets in one album using Immich metadata search (read-only)."""
         return await _metadata_assets("album", album_id, size, cursor)
 
@@ -386,7 +478,7 @@ def register(mcp: Any, cfg: AppConfig, transport: httpx.AsyncBaseTransport | Non
             return f"Error listing Immich {kind} assets: {sanitize_error(exc, (api_key,))}"
 
     @mcp.tool(annotations=_READ)
-    async def immich_timeline_buckets(album_id: str = "", person_id: str = "", tag_id: str = "", is_favorite: bool | None = None, visibility: str = "", order: str = "", order_by: str = "", with_partners: bool = False, limit: int = 100, offset: int = 0) -> str:
+    async def immich_timeline_buckets_list(album_id: str = "", person_id: str = "", tag_id: str = "", is_favorite: bool | None = None, visibility: str = "", order: str = "", order_by: str = "", with_partners: bool = False, limit: int = 100, offset: int = 0) -> str:
         """List timeline buckets with optional album, person, tag, and visibility filters (read-only)."""
         api_key = await _get_user_key(cfg)
         try:
@@ -407,7 +499,7 @@ def register(mcp: Any, cfg: AppConfig, transport: httpx.AsyncBaseTransport | Non
             return f"Error listing Immich timeline buckets: {sanitize_error(exc, (api_key,))}"
 
     @mcp.tool(annotations=_READ)
-    async def immich_timeline_bucket(time_bucket: str, album_id: str = "", person_id: str = "", tag_id: str = "", is_favorite: bool | None = None, visibility: str = "", order: str = "", order_by: str = "", with_partners: bool = False, limit: int = 100, offset: int = 0) -> str:
+    async def immich_timeline_bucket_get(time_bucket: str, album_id: str = "", person_id: str = "", tag_id: str = "", is_favorite: bool | None = None, visibility: str = "", order: str = "", order_by: str = "", with_partners: bool = False, limit: int = 100, offset: int = 0) -> str:
         """List assets for a timeline bucket (read-only)."""
         api_key = await _get_user_key(cfg)
         try:
@@ -479,7 +571,7 @@ def register(mcp: Any, cfg: AppConfig, transport: httpx.AsyncBaseTransport | Non
             return f"Error listing Immich tags: {sanitize_error(exc, (api_key,))}"
 
     @mcp.tool(annotations=_READ)
-    async def immich_tag_assets(tag_id: str, size: int = 50, cursor: str = "") -> str:
+    async def immich_tag_assets_list(tag_id: str, size: int = 50, cursor: str = "") -> str:
         """List assets assigned to a tag (read-only)."""
         return await _metadata_assets("tag", tag_id, size, cursor)
 
@@ -504,7 +596,7 @@ def register(mcp: Any, cfg: AppConfig, transport: httpx.AsyncBaseTransport | Non
             return f"Error reading Immich album: {sanitize_error(exc, (api_key,))}"
 
     @mcp.tool(annotations=_READ)
-    async def immich_statistics() -> str:
+    async def immich_statistics_get() -> str:
         """Return photo/video counts and storage summary for the logged-in user's Immich library (read-only)."""
         api_key = await _get_user_key(cfg)
         try:
@@ -617,7 +709,7 @@ def register(mcp: Any, cfg: AppConfig, transport: httpx.AsyncBaseTransport | Non
             return f"Error deleting Immich album: {sanitize_error(exc, (api_key,))}"
 
     @mcp.tool(annotations=_MEMBERSHIP)
-    async def immich_album_add_assets(album_id: str, asset_ids: list[str]) -> str:
+    async def immich_album_assets_add(album_id: str, asset_ids: list[str]) -> str:
         """Add up to 100 assets to an Immich album."""
         api_key = await _get_user_key(cfg)
         try:
@@ -639,7 +731,7 @@ def register(mcp: Any, cfg: AppConfig, transport: httpx.AsyncBaseTransport | Non
             return f"Error adding Immich album assets: {sanitize_error(exc, (api_key,))}"
 
     @mcp.tool(annotations=_MEMBERSHIP)
-    async def immich_album_remove_assets(album_id: str, asset_ids: list[str]) -> str:
+    async def immich_album_assets_remove(album_id: str, asset_ids: list[str]) -> str:
         """Remove up to 100 assets from an Immich album (assets stay in the library)."""
         api_key = await _get_user_key(cfg)
         try:
@@ -754,5 +846,427 @@ def register(mcp: Any, cfg: AppConfig, transport: httpx.AsyncBaseTransport | Non
                 )
         except Exception as exc:
             return f"Error trashing Immich assets: {sanitize_error(exc, (api_key,))}"
+
+    @mcp.tool(annotations=_UPDATE)
+    async def immich_person_update(
+        person_id: str,
+        name: str | None = None,
+        birth_date: str | None = None,
+        clear_birth_date: bool = False,
+        is_hidden: bool | None = None,
+    ) -> str:
+        """Update an Immich person (name, birth date, hidden); clear_birth_date=true sends null."""
+        api_key = await _get_user_key(cfg)
+        try:
+            pid = _clean_id(person_id, "person_id")
+            if clear_birth_date and birth_date is not None:
+                raise ValueError("Provide birth_date or clear_birth_date, not both.")
+            payload: dict[str, Any] = {}
+            if name is not None:
+                cleaned = name.strip()
+                if not cleaned:
+                    raise ValueError("name must not be empty.")
+                if len(cleaned) > _MAX_NAME:
+                    raise ValueError(f"name exceeds {_MAX_NAME} characters.")
+                payload["name"] = cleaned
+            if birth_date is not None:
+                payload["birthDate"] = _clean_date(birth_date, "birth_date")
+            if clear_birth_date:
+                payload["birthDate"] = None
+            if is_hidden is not None:
+                payload["isHidden"] = is_hidden
+            if not payload:
+                raise ValueError("Provide at least one field to update.")
+            async with make_async_client(
+                cfg.server,
+                base_url=base_url,
+                headers=headers(api_key),
+                follow_redirects=False,
+                transport=transport,
+            ) as client:
+                resp = await client.put(f"/api/people/{quote(pid, safe='')}", json=payload)
+                resp.raise_for_status()
+                body = resp.json()
+                if not isinstance(body, dict):
+                    raise ValueError("unexpected Immich person response shape")
+                return format_json(
+                    {"updated": True, "person": _person_summary(body)}, max_chars=max_chars
+                )
+        except Exception as exc:
+            return f"Error updating Immich person: {sanitize_error(exc, (api_key,))}"
+
+    @mcp.tool(annotations=_DELETE)
+    async def immich_person_merge(person_id: str, merge_ids: list[str]) -> str:
+        """Merge up to 100 other Immich people into person_id (their faces move there; sources are removed)."""
+        api_key = await _get_user_key(cfg)
+        try:
+            pid = _clean_id(person_id, "person_id")
+            ids = _clean_ids(merge_ids, "merge_ids")
+            async with make_async_client(
+                cfg.server,
+                base_url=base_url,
+                headers=headers(api_key),
+                follow_redirects=False,
+                transport=transport,
+            ) as client:
+                resp = await client.post(
+                    f"/api/people/{quote(pid, safe='')}/merge", json={"ids": ids}
+                )
+                resp.raise_for_status()
+                return format_json(
+                    _bulk_results("person_id", pid, ids, resp.json()), max_chars=max_chars
+                )
+        except Exception as exc:
+            return f"Error merging Immich people: {sanitize_error(exc, (api_key,))}"
+
+    @mcp.tool(annotations=_READ)
+    async def immich_shared_links_list(limit: int = 100, offset: int = 0, album_id: str = "") -> str:
+        """List the logged-in user's Immich shared links (read-only)."""
+        api_key = await _get_user_key(cfg)
+        try:
+            page_limit = _clean_int(limit, "limit", minimum=1, maximum=_MAX_LIMIT)
+            page_offset = _clean_int(offset, "offset", minimum=0, maximum=_MAX_OFFSET)
+            params: dict[str, str] = {}
+            if album_id.strip():
+                params["albumId"] = _clean_id(album_id, "album_id")
+            async with make_async_client(cfg.server, base_url=base_url, headers=headers(api_key), transport=transport) as client:
+                resp = await client.get("/api/shared-links", params=params)
+                resp.raise_for_status()
+                body = resp.json()
+                if not isinstance(body, list):
+                    raise ValueError("unexpected Immich shared links response shape")
+                all_links = [x for x in body if isinstance(x, dict)]
+                links = all_links[page_offset:page_offset + page_limit]
+                total = len(all_links)
+                has_more = page_offset + len(links) < total
+                return format_json(
+                    {
+                        "count": len(links),
+                        "total": total,
+                        "has_more": has_more,
+                        "next_offset": page_offset + len(links) if has_more else None,
+                        "pagination_mode": "local",
+                        "links": [_shared_link_summary(x) for x in links],
+                    },
+                    max_chars=max_chars,
+                )
+        except Exception as exc:
+            return f"Error listing Immich shared links: {sanitize_error(exc, (api_key,))}"
+
+    @mcp.tool(annotations=_CREATE)
+    async def immich_shared_link_create(
+        link_type: str,
+        album_id: str = "",
+        asset_ids: list[str] | None = None,
+        description: str = "",
+        expires_at: str = "",
+        password: str = "",
+        allow_download: bool = True,
+        allow_upload: bool | None = None,
+    ) -> str:
+        """Create an Immich shared link: link_type=album needs album_id; link_type=individual needs asset_ids."""
+        api_key = await _get_user_key(cfg)
+        try:
+            kind = link_type.strip().lower()
+            if kind not in ("album", "individual"):
+                raise ValueError("link_type must be album or individual.")
+            payload: dict[str, Any] = {"type": "ALBUM" if kind == "album" else "INDIVIDUAL"}
+            if kind == "album":
+                if not album_id.strip():
+                    raise ValueError("album_id is required for link_type=album.")
+                if asset_ids:
+                    raise ValueError("asset_ids is only used with link_type=individual.")
+                payload["albumId"] = _clean_id(album_id, "album_id")
+            else:
+                if album_id.strip():
+                    raise ValueError("album_id is only used with link_type=album.")
+                payload["assetIds"] = _clean_ids(asset_ids or [])
+            if description.strip():
+                if len(description) > _MAX_DESCRIPTION:
+                    raise ValueError(f"description exceeds {_MAX_DESCRIPTION} characters.")
+                payload["description"] = description.strip()
+            if expires_at.strip():
+                payload["expiresAt"] = _clean_datetime(expires_at, "expires_at")
+            if password.strip():
+                if len(password) > _MAX_PASSWORD:
+                    raise ValueError(f"password exceeds {_MAX_PASSWORD} characters.")
+                payload["password"] = password
+            payload["allowDownload"] = allow_download
+            if allow_upload is not None:
+                payload["allowUpload"] = allow_upload
+            async with make_async_client(
+                cfg.server,
+                base_url=base_url,
+                headers=headers(api_key),
+                follow_redirects=False,
+                transport=transport,
+            ) as client:
+                resp = await client.post("/api/shared-links", json=payload)
+                resp.raise_for_status()
+                body = resp.json()
+                if not isinstance(body, dict):
+                    raise ValueError("unexpected Immich shared link response shape")
+                return format_json(
+                    {"created": True, "link": _shared_link_summary(body)}, max_chars=max_chars
+                )
+        except Exception as exc:
+            return f"Error creating Immich shared link: {sanitize_error(exc, (api_key,))}"
+
+    @mcp.tool(annotations=_DELETE)
+    async def immich_shared_link_delete(link_id: str) -> str:
+        """Delete an Immich shared link (the album and assets stay)."""
+        api_key = await _get_user_key(cfg)
+        try:
+            lid = _clean_id(link_id, "link_id")
+            async with make_async_client(
+                cfg.server,
+                base_url=base_url,
+                headers=headers(api_key),
+                follow_redirects=False,
+                transport=transport,
+            ) as client:
+                resp = await client.delete(f"/api/shared-links/{quote(lid, safe='')}")
+                resp.raise_for_status()
+                return format_json({"deleted": True, "id": lid}, max_chars=max_chars)
+        except Exception as exc:
+            return f"Error deleting Immich shared link: {sanitize_error(exc, (api_key,))}"
+
+    @mcp.tool(annotations=_READ)
+    async def immich_asset_preview_get(asset_id: str, size: str = "thumbnail"):
+        """Return ONE small Immich thumbnail as image content so a model can look at the photo; size-capped at 300 KB (larger sizes use the immich/thumbnail transfer download)."""
+        api_key = await _get_user_key(cfg)
+        try:
+            aid = _clean_id(asset_id, "asset_id")
+            thumb_size = (size or "thumbnail").strip().lower()
+            if thumb_size not in _PREVIEW_SIZES:
+                raise ValueError("size must be thumbnail or preview.")
+            async with make_async_client(
+                cfg.server,
+                base_url=base_url,
+                headers={"x-api-key": api_key, "Accept": "image/*"},
+                transport=transport,
+            ) as client:
+                resp = await client.get(
+                    f"/api/assets/{quote(aid, safe='')}/thumbnail", params={"size": thumb_size}
+                )
+                if resp.status_code != 200:
+                    return (
+                        "Error previewing Immich asset: upstream returned HTTP "
+                        f"{resp.status_code}."
+                    )
+                too_large = (
+                    f"Error previewing Immich asset: thumbnail exceeds {_MAX_PREVIEW_BYTES} "
+                    "bytes; download it through the immich/thumbnail transfer route instead."
+                )
+                length_header = resp.headers.get("content-length")
+                if length_header and length_header.isdigit() and int(length_header) > _MAX_PREVIEW_BYTES:
+                    return too_large
+                media = (resp.headers.get("content-type") or "image/jpeg").split(";", 1)[0].strip()
+                data = bytearray()
+                async for chunk in resp.aiter_bytes():
+                    data.extend(chunk)
+                    if len(data) > _MAX_PREVIEW_BYTES:
+                        return too_large
+                if not data:
+                    return "Error previewing Immich asset: upstream returned an empty thumbnail."
+                return CallToolResult(
+                    content=[
+                        ImageContent(
+                            type="image",
+                            data=base64.b64encode(bytes(data)).decode(),
+                            mimeType=media,
+                        )
+                    ],
+                    isError=False,
+                )
+        except Exception as exc:
+            return f"Error previewing Immich asset: {sanitize_error(exc, (api_key,))}"
+
+    @mcp.tool(annotations=_READ)
+    async def immich_asset_transfer_info_get() -> str:
+        """Get the authenticated raw upload endpoint and required params for Immich assets; file bytes never pass through model messages."""
+        return transfers.transfer_info("immich", "asset", {
+            "fileCreatedAt": "required ISO date-time of the file, e.g. 2024-01-01T00:00:00.000Z",
+            "fileModifiedAt": "required ISO date-time of the file",
+        })
+
+    @mcp.tool(annotations=_READ)
+    async def immich_original_transfer_info_get() -> str:
+        """Get the authenticated raw download endpoint for an Immich asset's original file; bytes stream outside model messages."""
+        return transfers.transfer_info("immich", "original", {
+            "asset_id": "required Immich asset ID",
+        })
+
+    @mcp.tool(annotations=_READ)
+    async def immich_thumbnail_transfer_info_get() -> str:
+        """Get the authenticated raw download endpoint for an Immich asset thumbnail; bytes stream outside model messages."""
+        return transfers.transfer_info("immich", "thumbnail", {
+            "asset_id": "required Immich asset ID",
+        })
+
+    max_upload_bytes = int(
+        cfg.service_cfg("immich").get("transfer_max_bytes", transfers.DEFAULT_MAX_BYTES)
+    )
+
+    async def _asset_upload_handler(
+        cfg_: AppConfig,
+        user: Any,
+        params: dict[str, str],
+        filename: str | None,
+        content_type: str,
+        size: int,
+        chunks: AsyncIterator[bytes],
+    ) -> dict[str, Any]:
+        api_key = await _get_user_key(cfg)
+        created = _clean_datetime(params.get("fileCreatedAt", ""), "fileCreatedAt")
+        modified = _clean_datetime(params.get("fileModifiedAt", ""), "fileModifiedAt")
+        # deviceAssetId/deviceId existed in Immich v1/v2; the deployed v3.4.2 API no
+        # longer defines them, so they are accepted for old callers and not sent.
+        upload_name = _clean_filename(filename or params.get("filename"))
+        album_id = (
+            _clean_id(params["album_id"], "album_id")
+            if params.get("album_id", "").strip()
+            else None
+        )
+        boundary = base64.b64encode(b"ilnmors-immich").decode().rstrip("=")
+        fields = (("fileCreatedAt", created), ("fileModifiedAt", modified))
+        if upload_name:
+            fields += (("filename", upload_name),)
+        safe_name = (upload_name or "upload").replace('"', "").replace("\r", "").replace("\n", "")
+
+        async def stream() -> AsyncIterator[bytes]:
+            for name, value in fields:
+                yield (
+                    f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"'
+                    f"\r\n\r\n{value}\r\n"
+                ).encode()
+            yield (
+                f'--{boundary}\r\nContent-Disposition: form-data; name="assetData"; '
+                f'filename="{safe_name}"\r\nContent-Type: {content_type}\r\n\r\n'
+            ).encode()
+            async for chunk in chunks:
+                yield chunk
+            yield f"\r\n--{boundary}--\r\n".encode()
+
+        async with make_async_client(
+            cfg.server,
+            base_url=base_url,
+            headers={"x-api-key": api_key, "Accept": "application/json"},
+            transport=transport,
+            follow_redirects=False,
+        ) as client:
+            resp = await client.post(
+                "/api/assets",
+                content=stream(),
+                headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+            )
+            if resp.status_code not in (200, 201):
+                if resp.status_code in (401, 403):
+                    raise PermissionDeniedError(
+                        f"Immich rejected the asset upload (HTTP {resp.status_code})."
+                    )
+                if 400 <= resp.status_code < 500:
+                    raise ValueError(
+                        f"Immich rejected the asset upload (HTTP {resp.status_code})."
+                    )
+                resp.raise_for_status()
+            body = resp.json()
+            if not isinstance(body, dict) or not body.get("id"):
+                raise ValueError("unexpected Immich asset upload response shape")
+            result: dict[str, Any] = {
+                "id": body.get("id"),
+                "status": body.get("status"),
+                "duplicate": body.get("status") == "duplicate",
+                "bytes": size,
+                "filename": upload_name or filename or "",
+            }
+            if album_id is not None:
+                added = await client.put(
+                    f"/api/albums/{quote(album_id, safe='')}/assets",
+                    json={"ids": [result["id"]]},
+                )
+                if added.status_code in (200, 201):
+                    result["album"] = _bulk_results(
+                        "album_id", album_id, [result["id"]], added.json()
+                    )
+                else:
+                    result["album"] = {
+                        "album_id": album_id,
+                        "requested": 1,
+                        "succeeded": 0,
+                        "status": added.status_code,
+                    }
+            return result
+
+    async def _stream_media(path: str, api_key: str) -> transfers.DownloadResponse:
+        client = make_async_client(
+            cfg.server,
+            base_url=base_url,
+            headers={"x-api-key": api_key, "Accept": "*/*"},
+            transport=transport,
+        )
+        try:
+            resp = await client.send(client.build_request("GET", path), stream=True)
+        except Exception:
+            await client.aclose()
+            raise
+        if resp.status_code != 200:
+            status = resp.status_code
+            await resp.aclose()
+            await client.aclose()
+            return transfers.DownloadResponse(chunks=_empty_chunks(), status=status)
+        passthrough = {
+            name: resp.headers[name]
+            for name in ("etag", "last-modified", "content-range", "accept-ranges")
+            if resp.headers.get(name)
+        }
+        length_header = resp.headers.get("content-length")
+        media_type = (resp.headers.get("content-type") or "").split(";", 1)[0].strip()
+        disposition = _parse_disposition_filename(resp.headers.get("content-disposition"))
+
+        async def chunks() -> AsyncIterator[bytes]:
+            try:
+                async for chunk in resp.aiter_bytes():
+                    yield chunk
+            finally:
+                await resp.aclose()
+                await client.aclose()
+
+        return transfers.DownloadResponse(
+            chunks=chunks(),
+            content_type=media_type or "application/octet-stream",
+            content_length=int(length_header) if length_header and length_header.isdigit() else None,
+            filename=disposition,
+            headers=passthrough,
+        )
+
+    async def _original_download_handler(
+        cfg_: AppConfig, user: Any, params: dict[str, str]
+    ) -> transfers.DownloadResponse:
+        api_key = await _get_user_key(cfg)
+        aid = _clean_id(params.get("asset_id", ""), "asset_id")
+        path = f"/api/assets/{quote(aid, safe='')}/original"
+        if _flag_param(params.get("edited")):
+            path += "?edited=true"
+        return await _stream_media(path, api_key)
+
+    async def _thumbnail_download_handler(
+        cfg_: AppConfig, user: Any, params: dict[str, str]
+    ) -> transfers.DownloadResponse:
+        api_key = await _get_user_key(cfg)
+        aid = _clean_id(params.get("asset_id", ""), "asset_id")
+        size = (params.get("size") or "thumbnail").strip().lower()
+        if size not in _THUMB_SIZES:
+            raise ValueError("size must be thumbnail, preview, or fullsize.")
+        path = f"/api/assets/{quote(aid, safe='')}/thumbnail?size={size}"
+        if _flag_param(params.get("edited")):
+            path += "&edited=true"
+        return await _stream_media(path, api_key)
+
+    transfers.register_upload(
+        "immich", "asset", _asset_upload_handler, domain="knowledge", max_bytes=max_upload_bytes
+    )
+    transfers.register_download("immich", "original", _original_download_handler, domain="knowledge")
+    transfers.register_download("immich", "thumbnail", _thumbnail_download_handler, domain="knowledge")
 
     return True

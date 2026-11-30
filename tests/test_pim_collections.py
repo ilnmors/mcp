@@ -241,7 +241,7 @@ def test_collection_tools_have_accurate_annotations() -> None:
         assert annotations.get("destructiveHint") is destructive, name
         assert annotations.get("idempotentHint") is idempotent, name
 
-    for name in ("oxicloud_calendar_collections", "oxicloud_addressbooks_list", "oxicloud_files_stat"):
+    for name in ("oxicloud_calendars_list", "oxicloud_addressbooks_list", "oxicloud_file_stat_get"):
         assert (tools[name].get("annotations") or {}).get("readOnlyHint") is True, name
 
 
@@ -259,7 +259,7 @@ def test_calendar_collection_create_rename_delete_wire_format() -> None:
         assert created["created"] is True
         assert created["requested_path"] == "/caldav/alice/work/"
         assert created["display_name"] == "Work & Focus"
-        assert "oxicloud_calendar_collections" in created["note"]
+        assert "oxicloud_calendars_list" in created["note"]
 
         req = _mutations(mock)[-1]
         assert req.method == "MKCALENDAR"
@@ -637,7 +637,7 @@ def test_collection_discovery_read_path_still_works() -> None:
     mock = MockCollections()
     app = build_app(_make_cfg(), transport=httpx.MockTransport(mock))
     with TestClient(app) as client:
-        alice = _json(_call(client, "oxicloud_calendar_collections", {}))
+        alice = _json(_call(client, "oxicloud_calendars_list", {}))
         assert alice["count"] == 1
         assert alice["calendars"][0]["path"] == "/caldav/alice/personal/"
 

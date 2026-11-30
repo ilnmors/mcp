@@ -1,8 +1,14 @@
-"""Tandoor Recipes adapter (per-user isolated; reads plus recipe/meal-plan/shopping writes)."""
+"""Tandoor Recipes adapter (per-user isolated; reads plus recipe/meal-plan/shopping writes).
+
+Also exposes: URL recipe import (write) and raw-byte recipe-image transfers
+(``tandoor/recipe_image`` kind on the generic /mcp/home transfer route).
+"""
 
 from __future__ import annotations
 
 import math
+import posixpath
+from collections.abc import AsyncIterator
 from datetime import datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
@@ -11,8 +17,9 @@ import httpx
 from mcp.types import ToolAnnotations
 from pydantic import BaseModel, ConfigDict, Field
 
+from .. import transfers
 from ..config import AppConfig, resolve_secret
-from ..context import PermissionDeniedError, require_user_email
+from ..context import PermissionDeniedError, RequestUser, require_user_email
 from ..http_client import make_async_client
 from ..limits import format_json, sanitize_error
 
@@ -24,6 +31,28 @@ _MAX_STEP_TEXT = 5000
 _MAX_INGREDIENTS = 200
 _MAX_INGREDIENT_NOTE = 256
 _MAX_AMOUNT = 1_000_000_000.0
+# Tandoor's scraper response (RecipeFromSourceResponseSerializer) lists at most
+# one recipe plus bounded keyword/property lists; cap what we forward on create.
+_MAX_IMPORT_KEYWORDS = 50
+_MAX_IMPORT_PROPERTIES = 50
+_MAX_IMPORT_DUPLICATES = 20
+# Tandoor 2.7.8 accepts recipe images as .png/.jpg/.jpeg/.gif/.webp
+# (cookbook.helper.image_processing.is_file_type_allowed(image_only=True)).
+_IMAGE_TRANSFER_MAX_BYTES = 32 * 1024 * 1024
+_IMAGE_MIME_TYPES = ("image/jpeg", "image/png", "image/gif", "image/webp")
+_IMAGE_EXT_BY_TYPE = {
+    "image/jpeg": ".jpg",
+    "image/png": ".png",
+    "image/gif": ".gif",
+    "image/webp": ".webp",
+}
+_CONTENT_TYPE_BY_EXT = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".gif": "image/gif",
+    ".webp": "image/webp",
+}
 
 
 class TandoorIngredientInput(BaseModel):
@@ -412,6 +441,91 @@ def _recipe_summary(recipe: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+async def _empty_chunks() -> AsyncIterator[bytes]:
+    if False:
+        yield b""
+
+
+def _import_url(value: str) -> str:
+    text = _require_text(value, "url", 4096)
+    split = urlsplit(text)
+    if split.scheme not in ("http", "https") or not split.netloc:
+        raise ValueError("url must be an absolute http(s) URL")
+    return text
+
+
+def _import_recipe_payload(parsed: Any, source_url: str) -> dict[str, Any]:
+    """Turn a recipe-from-source response recipe into a bounded POST /api/recipe/ payload.
+
+    Tandoor's own frontend posts the scraped ``recipe`` object back to the create
+    endpoint unchanged; here it is trimmed to the module's and the 2.7.8 model
+    limits (Recipe.name 128, description 512, servings_text 32, source_url 1024)
+    so an overlong scrape cannot fail the create.
+    """
+    if not isinstance(parsed, dict):
+        raise ValueError("Tandoor returned no parsable recipe for that URL")
+    name = str(parsed.get("name") or "").strip()
+    if not name:
+        raise ValueError("Tandoor's scraper returned no recipe name")
+    servings = parsed.get("servings")
+    if not isinstance(servings, int) or isinstance(servings, bool):
+        try:
+            servings = int(servings)
+        except (TypeError, ValueError):
+            servings = 1
+    payload: dict[str, Any] = {
+        "name": name[:_MAX_NAME],
+        "description": str(parsed.get("description") or "").strip()[:_MAX_DESCRIPTION],
+        "servings": min(max(servings, 1), 1000),
+        "source_url": (str(parsed.get("source_url") or "").strip() or source_url)[:1024],
+        "steps": [],
+    }
+    working = parsed.get("working_time")
+    if isinstance(working, int) and not isinstance(working, bool) and working > 0:
+        payload["working_time"] = min(working, 100_000)
+    waiting = parsed.get("waiting_time")
+    if isinstance(waiting, int) and not isinstance(waiting, bool) and waiting > 0:
+        payload["waiting_time"] = min(waiting, 100_000)
+    servings_text = str(parsed.get("servings_text") or "").strip()
+    if servings_text:
+        payload["servings_text"] = servings_text[:32]
+    if isinstance(parsed.get("internal"), bool):
+        payload["internal"] = parsed["internal"]
+
+    steps: list[dict[str, Any]] = []
+    raw_steps = parsed.get("steps")
+    if isinstance(raw_steps, list):
+        for index, step in enumerate(s for s in raw_steps if isinstance(s, dict)):
+            if index >= _MAX_STEPS:
+                break
+            entry: dict[str, Any] = {
+                "name": str(step.get("name") or "").strip()[:_MAX_NAME],
+                "instruction": str(step.get("instruction") or ""),
+                "order": index,
+                "ingredients": [],
+            }
+            raw_ingredients = step.get("ingredients")
+            if isinstance(raw_ingredients, list):
+                ingredients = []
+                for item in raw_ingredients:
+                    if len(ingredients) >= _MAX_INGREDIENTS:
+                        break
+                    if isinstance(item, dict) and str((item.get("food") or {}).get("name") or "").strip():
+                        ingredients.append(item)
+                entry["ingredients"] = ingredients
+            if entry["name"] or entry["instruction"] or entry["ingredients"]:
+                steps.append(entry)
+    payload["steps"] = steps
+
+    keywords = [k for k in (parsed.get("keywords") or []) if isinstance(k, dict)]
+    if keywords:
+        payload["keywords"] = keywords[:_MAX_IMPORT_KEYWORDS]
+    properties = [p for p in (parsed.get("properties") or []) if isinstance(p, dict)]
+    if properties:
+        payload["properties"] = properties[:_MAX_IMPORT_PROPERTIES]
+    return payload
+
+
 def _mealplan_summary(plan: dict[str, Any]) -> dict[str, Any]:
     return {
         "id": plan.get("id"),
@@ -538,7 +652,7 @@ def register(mcp: Any, cfg: AppConfig, transport: httpx.AsyncBaseTransport | Non
             return f"Error reading Tandoor recipe: {sanitize_error(exc, (token,))}"
 
     @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=True))
-    async def tandoor_food_search(query: str = "", limit: int = 15, page: int = 1) -> str:
+    async def tandoor_foods_search(query: str = "", limit: int = 15, page: int = 1) -> str:
         """Find Tandoor foods visible to the logged-in user by name (read-only).
 
         Use the returned exact names as recipe ingredient "food" values; Tandoor matches
@@ -574,7 +688,7 @@ def register(mcp: Any, cfg: AppConfig, transport: httpx.AsyncBaseTransport | Non
             return f"Error searching Tandoor foods: {sanitize_error(exc, (token,))}"
 
     @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=True))
-    async def tandoor_unit_search(query: str = "", limit: int = 15, page: int = 1) -> str:
+    async def tandoor_units_search(query: str = "", limit: int = 15, page: int = 1) -> str:
         """Find Tandoor units visible to the logged-in user by name (read-only).
 
         Use the returned exact names as recipe ingredient "unit" values.
@@ -609,7 +723,7 @@ def register(mcp: Any, cfg: AppConfig, transport: httpx.AsyncBaseTransport | Non
             return f"Error searching Tandoor units: {sanitize_error(exc, (token,))}"
 
     @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=True))
-    async def tandoor_mealplan_list(from_date: str = "", to_date: str = "", limit: int = 50, page: int = 1) -> str:
+    async def tandoor_mealplans_list(from_date: str = "", to_date: str = "", limit: int = 50, page: int = 1) -> str:
         """List Tandoor meal plan entries visible to the logged-in user (default: today + 7 days, read-only)."""
         token = await _get_user_token(cfg)
         headers = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
@@ -678,7 +792,7 @@ def register(mcp: Any, cfg: AppConfig, transport: httpx.AsyncBaseTransport | Non
             return f"Error querying Tandoor shopping list: {sanitize_error(exc, (token,))}"
 
     @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=True))
-    async def tandoor_shopping_list(checked: bool | None = False, limit: int = 100, page: int = 1) -> str:
+    async def tandoor_shopping_entries_list(checked: bool | None = False, limit: int = 100, page: int = 1) -> str:
         """Read a shopping page. checked filters this page only; total is unfiltered.
 
         Continue with next_page even when no items match. Use checked=null for all states.
@@ -686,7 +800,7 @@ def register(mcp: Any, cfg: AppConfig, transport: httpx.AsyncBaseTransport | Non
         return await _shopping_page(checked, limit, page)
 
     @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=True))
-    async def tandoor_mealplan_shopping_list(mealplan_id: int, checked: bool | None = None, limit: int = 100, page: int = 1) -> str:
+    async def tandoor_mealplan_shopping_entries_list(mealplan_id: int, checked: bool | None = None, limit: int = 100, page: int = 1) -> str:
         """Read existing shopping entries linked to one meal plan using the native filter.
 
         This does not generate or aggregate ingredients. checked filters this page only;
@@ -761,8 +875,8 @@ def register(mcp: Any, cfg: AppConfig, transport: httpx.AsyncBaseTransport | Non
 
         Steps can be plain instruction strings (``steps``) or structured steps with
         ingredients (``structured_steps``); provide only one of the two. Ingredient
-        food/unit values are exact names, discoverable with tandoor_food_search and
-        tandoor_unit_search; Tandoor matches or creates them by name.
+        food/unit values are exact names, discoverable with tandoor_foods_search and
+        tandoor_units_search; Tandoor matches or creates them by name.
         """
         token = await _get_user_token(cfg)
         try:
@@ -922,6 +1036,99 @@ def register(mcp: Any, cfg: AppConfig, transport: httpx.AsyncBaseTransport | Non
                 return format_json({"id": rid, "deleted": True}, max_chars=max_chars)
         except Exception as exc:
             return f"Error deleting Tandoor recipe: {sanitize_error(exc, (token,))}"
+
+    @mcp.tool(
+        annotations=ToolAnnotations(
+            readOnlyHint=False,
+            destructiveHint=False,
+            idempotentHint=False,
+            openWorldHint=True,
+        )
+    )
+    async def tandoor_recipe_import(url: str) -> str:
+        """Import a recipe from a recipe website URL into Tandoor for the logged-in user (write).
+
+        The deployed Tandoor scrapes the page (recipe-from-source), the parsed recipe
+        is created, and its main image is attached when the scrape returned one. The
+        response also lists already-existing recipes in the same space with the same
+        source URL (duplicates); check them before importing the same site twice.
+        """
+        token = await _get_user_token(cfg)
+        try:
+            clean_url = _import_url(url)
+        except ValueError as exc:
+            return f"Error importing Tandoor recipe: {exc}"
+        try:
+            async with make_async_client(
+                cfg.server,
+                base_url=base_url,
+                headers=_write_headers(token),
+                follow_redirects=False,
+                transport=transport,
+            ) as client:
+                scraped = await client.post("/api/recipe-from-source/", json={"url": clean_url})
+                try:
+                    scrape_body = _json_body(scraped)
+                except ValueError:
+                    scrape_body = None
+                if isinstance(scrape_body, dict) and scrape_body.get("error"):
+                    detail = str(scrape_body.get("msg") or "").strip()[:200]
+                    raise RuntimeError(
+                        "Tandoor could not import from that URL" + (f": {detail}" if detail else "")
+                    )
+                _raise_for_write(scraped)
+                parsed = scrape_body.get("recipe") if isinstance(scrape_body, dict) else None
+                if not parsed:
+                    # A Tandoor share URL is imported server-side: the response then
+                    # carries only the created recipe's id (RecipeFromSourceResponseSerializer).
+                    upstream_id = scrape_body.get("recipe_id") if isinstance(scrape_body, dict) else None
+                    if isinstance(upstream_id, int) and upstream_id > 0:
+                        result: dict[str, Any] = {
+                            "id": upstream_id,
+                            "recipe": None,
+                            "imported_by_upstream": True,
+                            "source_url": clean_url,
+                        }
+                        return format_json(result, max_chars=max_chars)
+                    raise RuntimeError("Tandoor could not parse a recipe from that URL")
+                duplicates = [
+                    {"id": d.get("id"), "name": d.get("name")}
+                    for d in (scrape_body.get("duplicates") or [])[:_MAX_IMPORT_DUPLICATES]
+                    if isinstance(d, dict)
+                ]
+                payload = _import_recipe_payload(parsed, clean_url)
+                created_resp = await client.post("/api/recipe/", json=payload)
+                _raise_for_write(created_resp)
+                created = _json_body(created_resp)
+                recipe_id = created.get("id") if isinstance(created, dict) else None
+                result: dict[str, Any] = {
+                    "id": recipe_id,
+                    "recipe": _recipe_summary(created) if isinstance(created, dict) else created,
+                    "source_url": payload.get("source_url"),
+                    "image_imported": False,
+                }
+                if duplicates:
+                    result["duplicates"] = duplicates
+                # Tandoor's own import flow attaches the scraped image in a second
+                # PUT /api/recipe/{id}/image/ call with the image_url form field.
+                image_url = str(parsed.get("image_url") or "").strip()
+                if recipe_id and image_url:
+                    boundary = "ilnmors-tandoor-import"
+                    image_resp = await client.put(
+                        f"/api/recipe/{int(recipe_id)}/image/",
+                        content=(
+                            f'--{boundary}\r\nContent-Disposition: form-data; name="image_url"\r\n\r\n'
+                            f"{image_url[:4096]}\r\n--{boundary}--\r\n"
+                        ).encode(),
+                        headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+                    )
+                    if image_resp.status_code < 400:
+                        result["image_imported"] = True
+                    else:
+                        result["image_error"] = f"HTTP {image_resp.status_code}"
+                return format_json(result, max_chars=max_chars)
+        except Exception as exc:
+            return f"Error importing Tandoor recipe: {sanitize_error(exc, (token,))}"
 
     @mcp.tool(
         annotations=ToolAnnotations(
@@ -1205,5 +1412,146 @@ def register(mcp: Any, cfg: AppConfig, transport: httpx.AsyncBaseTransport | Non
                 return format_json({"id": item_id, "deleted": True}, max_chars=max_chars)
         except Exception as exc:
             return f"Error deleting Tandoor shopping entry: {sanitize_error(exc, (token,))}"
+
+    @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=True))
+    async def tandoor_recipe_image_transfer_info_get() -> str:
+        """Get the authenticated raw upload/download endpoints for a Tandoor recipe image; bytes never pass through model messages."""
+        return transfers.transfer_info("tandoor", "recipe_image", {
+            "recipe_id": "required Tandoor recipe id",
+        })
+
+    async def _recipe_image_upload_handler(
+        handler_cfg: AppConfig,
+        user: RequestUser,
+        params: dict[str, str],
+        filename: str | None,
+        content_type: str,
+        size: int,
+        chunks: AsyncIterator[bytes],
+    ) -> dict[str, Any]:
+        """Multipart-upload spooled image bytes to PUT /api/recipe/{id}/image/ with the caller's token."""
+        token = await _get_user_token(handler_cfg)
+        raw_id = (params.get("recipe_id") or "").strip()
+        if not raw_id:
+            raise ValueError("recipe_id is required")
+        recipe_id = _path_id(raw_id, "recipe_id")
+        upload_name = filename or "recipe" + _IMAGE_EXT_BY_TYPE.get(content_type, ".jpg")
+        data = bytearray()
+        async for chunk in chunks:
+            data.extend(chunk)
+        # No default Content-Type here: httpx must set the multipart boundary itself.
+        async with make_async_client(
+            handler_cfg.server,
+            base_url=base_url,
+            headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
+            follow_redirects=False,
+            transport=transport,
+        ) as client:
+            resp = await client.put(
+                f"/api/recipe/{recipe_id}/image/",
+                files={"image": (upload_name, bytes(data), content_type or "application/octet-stream")},
+            )
+        if resp.status_code in (401, 403):
+            raise PermissionDeniedError(f"Tandoor rejected the image upload (HTTP {resp.status_code}).")
+        if 400 <= resp.status_code < 500:
+            raise ValueError(f"Tandoor rejected the image upload (HTTP {resp.status_code}).")
+        _raise_for_write(resp)
+        body = _json_body(resp)
+        if not isinstance(body, dict):
+            raise ValueError("unexpected Tandoor image upload response shape")
+        return {
+            "id": recipe_id,
+            "image": body.get("image"),
+            "bytes": size,
+            "filename": upload_name,
+        }
+
+    async def _recipe_image_download_handler(
+        handler_cfg: AppConfig, user: RequestUser, params: dict[str, str]
+    ) -> transfers.DownloadResponse:
+        """Stream the recipe's image file from Tandoor media with the caller's token."""
+        token = await _get_user_token(handler_cfg)
+        raw_id = (params.get("recipe_id") or "").strip()
+        if not raw_id:
+            raise ValueError("recipe_id is required")
+        recipe_id = _path_id(raw_id, "recipe_id")
+        async with make_async_client(
+            handler_cfg.server,
+            base_url=base_url,
+            headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
+            follow_redirects=False,
+            transport=transport,
+        ) as client:
+            resp = await client.get(f"/api/recipe/{recipe_id}/")
+            if resp.status_code != 200:
+                # Surface the upstream status (404, 401, …) as a download failure.
+                return transfers.DownloadResponse(chunks=_empty_chunks(), status=resp.status_code)
+            recipe = resp.json()
+        image_path = str((recipe.get("image") or "")).strip() if isinstance(recipe, dict) else ""
+        if not image_path:
+            raise ValueError(f"recipe {recipe_id} has no image")
+        # RecipeSerializer.get_image returns MEDIA_URL + the stored file path, or a
+        # full storage URL (S3). Follow only same-host locations; never arbitrary hosts.
+        split = urlsplit(image_path)
+        base = urlsplit(base_url)
+        if split.scheme or split.netloc:
+            if split.scheme not in ("http", "https") or (split.hostname or "") != (base.hostname or ""):
+                raise ValueError("recipe image is not served by the configured Tandoor host")
+            path = split.path + (f"?{split.query}" if split.query else "")
+        else:
+            path = image_path if image_path.startswith("/") else f"/{image_path}"
+        media_client = make_async_client(
+            cfg.server,
+            base_url=base_url,
+            headers={"Authorization": f"Bearer {token}", "Accept": "image/*"},
+            follow_redirects=False,
+            transport=transport,
+        )
+        try:
+            media_resp = await media_client.send(media_client.build_request("GET", path), stream=True)
+        except Exception:
+            await media_client.aclose()
+            raise
+        if media_resp.status_code != 200:
+            status = media_resp.status_code
+            await media_resp.aclose()
+            await media_client.aclose()
+            return transfers.DownloadResponse(chunks=_empty_chunks(), status=status)
+        media_type = (media_resp.headers.get("content-type") or "").split(";", 1)[0].strip()
+        extension = posixpath.splitext(split.path)[1].lower()
+        if not media_type.startswith("image/"):
+            media_type = _CONTENT_TYPE_BY_EXT.get(extension, "application/octet-stream")
+        length_header = media_resp.headers.get("content-length")
+        passthrough = {
+            name: media_resp.headers[name]
+            for name in ("etag", "last-modified")
+            if media_resp.headers.get(name)
+        }
+
+        async def chunks() -> AsyncIterator[bytes]:
+            try:
+                async for chunk in media_resp.aiter_bytes():
+                    yield chunk
+            finally:
+                await media_resp.aclose()
+                await media_client.aclose()
+
+        return transfers.DownloadResponse(
+            chunks=chunks(),
+            content_type=media_type or "application/octet-stream",
+            content_length=int(length_header) if length_header and length_header.isdigit() else None,
+            filename=posixpath.basename(split.path) or f"recipe-{recipe_id}.jpg",
+            headers=passthrough,
+        )
+
+    transfers.register_upload(
+        "tandoor",
+        "recipe_image",
+        _recipe_image_upload_handler,
+        domain="home",
+        max_bytes=_IMAGE_TRANSFER_MAX_BYTES,
+        content_types=_IMAGE_MIME_TYPES,
+    )
+    transfers.register_download("tandoor", "recipe_image", _recipe_image_download_handler, domain="home")
 
     return True

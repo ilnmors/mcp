@@ -31,14 +31,14 @@ def test_zero_matches_wrong_domain_and_success_have_next_steps():
         assert zero["count"] == 0 and "/mcp/pim" in zero["next_action"]
         assert "once" in zero["next_action"] and "stop" in zero["next_action"]
         broad = _body(_call(client, "pim", "tools_search", {"query": "칸반"}))
-        assert broad["matched"] == 14 and "exact name" in broad["next_action"]
+        assert broad["matched"] == 24 and "exact name" in broad["next_action"]
         exact = _body(_call(client, "pim", "tools_search", {"query": "kaneo_task_get"}))
         assert "inputSchema" in exact["tools"][0] and "service_read" in exact["next_action"]
 
 
 def test_routing_errors_correct_the_call_and_forbid_unchanged_repetition():
     with TestClient(build_app(_cfg(), compact_catalog=True, transport=httpx.MockTransport(_no_http))) as client:
-        for router, target, expected in (("service_read", "outline_documents_create", "service_write"),
+        for router, target, expected in (("service_read", "outline_document_create", "service_write"),
                                          ("service_write", "outline_collections_list", "service_read")):
             error = _body(_call(client, "knowledge", router, {"tool_name": target, "arguments": {}}, error=True))
             assert error["error"] == "wrong_router"

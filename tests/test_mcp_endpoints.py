@@ -202,7 +202,7 @@ def test_admin_user_and_user_user_full_isolation() -> None:
             client,
             "/mcp/home",
             bob_headers,
-            {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "sure_accounts_summary", "arguments": {}}},
+            {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "sure_accounts_summary_get", "arguments": {}}},
         )
         bob_sure_txt = r_bob_sure.json()["result"]["content"][0]["text"]
         assert "not configured for user bob@example.internal" in bob_sure_txt
@@ -213,7 +213,7 @@ def test_admin_user_and_user_user_full_isolation() -> None:
             client,
             "/mcp/pim",
             il_headers,
-            {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "oxicloud_files_read_text", "arguments": {"path": "readme.md"}}},
+            {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "oxicloud_file_text_read", "arguments": {"path": "readme.md"}}},
         )
         assert "# Hello DAV" in r_dav_il.json()["result"]["content"][0]["text"]
 
@@ -240,7 +240,7 @@ def test_admin_user_and_user_user_full_isolation() -> None:
             client,
             "/mcp/ops",
             il_headers,
-            {"jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": {"name": "loki_query_errors", "arguments": {"unit": "openwebui"}}},
+            {"jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": {"name": "loki_errors_query", "arguments": {"unit": "openwebui"}}},
         )
         assert "excluded" in r_loki.json()["result"]["content"][0]["text"].lower()
 
@@ -269,7 +269,7 @@ def test_local_single_user_mode_and_strict_header_override() -> None:
             client,
             "/mcp/knowledge",
             bearer_only,
-            {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "linkding_search", "arguments": {}}},
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "linkding_bookmarks_search", "arguments": {}}},
         )
         assert "il-bookmark" in r_ld.json()["result"]["content"][0]["text"]
 
@@ -302,7 +302,7 @@ def test_local_single_user_mode_and_strict_header_override() -> None:
             client,
             "/mcp/knowledge",
             bearer_only,
-            {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "linkding_search", "arguments": {}}},
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "linkding_bookmarks_search", "arguments": {}}},
         )
         body_text = r_ld_denied.json()["result"]["content"][0]["text"]
         assert "il-bookmark" not in body_text

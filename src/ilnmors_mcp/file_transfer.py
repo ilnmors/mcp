@@ -28,7 +28,7 @@ def register(mcp, cfg: AppConfig) -> None:
         return
 
     @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True))
-    async def oxicloud_file_transfer_info(path: str) -> str:
+    async def oxicloud_file_transfer_info_get(path: str) -> str:
         """Get authenticated raw upload/download endpoints for a file. Clients transfer bytes outside model context; never paste file base64 into a chat. Open WebUI attachments need the companion file-transfer toolkit."""
         rel = _strict_rel_path(path)
         await _get_user_auth(cfg)

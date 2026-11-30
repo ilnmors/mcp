@@ -507,7 +507,7 @@ def test_writes_exact_paths_payloads_and_results() -> None:
         # Outline collections
         out = _call(
             client,
-            "outline_collections_create",
+            "outline_collection_create",
             {"name": "Docs", "description": "d", "permission": "read_write", "sharing": False},
         )
         assert "col-new" in out
@@ -527,20 +527,20 @@ def test_writes_exact_paths_payloads_and_results() -> None:
 
         out = _call(
             client,
-            "outline_collections_update",
+            "outline_collection_update",
             {"collection_id": "col-new", "description": ""},
         )
         assert "col-new" in out
         assert upstream.calls[-1].body == {"id": "col-new", "description": ""}
 
-        out = _call(client, "outline_collections_delete", {"collection_id": "col-new"})
+        out = _call(client, "outline_collection_delete", {"collection_id": "col-new"})
         assert '"deleted": true' in out
         assert upstream.calls[-1].body == {"id": "col-new"}
 
         # Outline documents
         out = _call(
             client,
-            "outline_documents_create",
+            "outline_document_create",
             {
                 "title": "New doc",
                 "text": "# Body",
@@ -558,21 +558,21 @@ def test_writes_exact_paths_payloads_and_results() -> None:
 
         out = _call(
             client,
-            "outline_documents_update",
+            "outline_document_update",
             {"document_id": "doc-new", "title": "Renamed", "text": ""},
         )
         assert "doc-new" in out
         assert upstream.calls[-1].body == {"id": "doc-new", "title": "Renamed", "text": ""}
 
-        assert "archived" in _call(client, "outline_documents_archive", {"document_id": "doc1"})
+        assert "archived" in _call(client, "outline_document_archive", {"document_id": "doc1"})
         assert upstream.calls[-1].path == "/api/documents.archive"
         assert "unpublished" in _call(
-            client, "outline_documents_unpublish", {"document_id": "doc1", "detach": True}
+            client, "outline_document_unpublish", {"document_id": "doc1", "detach": True}
         )
         assert upstream.calls[-1].body == {"id": "doc1", "detach": True}
 
         out = _call(
-            client, "outline_documents_delete", {"document_id": "doc1", "permanent": False}
+            client, "outline_document_delete", {"document_id": "doc1", "permanent": False}
         )
         assert '"permanent": false' in out
         assert upstream.calls[-1].body == {"id": "doc1", "permanent": False}
@@ -581,20 +581,20 @@ def test_writes_exact_paths_payloads_and_results() -> None:
         assert "Ops" in _call(client, "bookstack_books_list", {"count": 10})
         assert upstream.calls[-1].path == "/api/books"
         assert parse_qs(upstream.calls[-1].query) == {"count": ["10"]}
-        assert "Network" in _call(client, "bookstack_books_get", {"book_id": 5})
+        assert "Network" in _call(client, "bookstack_book_get", {"book_id": 5})
         assert "Runbooks" in _call(
-            client, "bookstack_books_create", {"name": "Runbooks", "tags": ["Team=Ops"]}
+            client, "bookstack_book_create", {"name": "Runbooks", "tags": ["Team=Ops"]}
         )
         assert upstream.calls[-1].body == {"name": "Runbooks", "tags": [{"name": "Team", "value": "Ops"}]}
 
         out = _call(
             client,
-            "bookstack_books_update",
+            "bookstack_book_update",
             {"book_id": 5, "description": "", "tags": []},
         )
         assert '"updated": true' in out
         assert upstream.calls[-1].body == {"description": "", "tags": []}
-        assert "deleted" in _call(client, "bookstack_books_delete", {"book_id": 5})
+        assert "deleted" in _call(client, "bookstack_book_delete", {"book_id": 5})
         assert upstream.calls[-1].method == "DELETE"
 
         # BookStack chapters
@@ -604,18 +604,18 @@ def test_writes_exact_paths_payloads_and_results() -> None:
             "count": ["25"],
             "filter[book_id]": ["5"],
         }
-        assert "Map" in _call(client, "bookstack_chapters_get", {"chapter_id": 3})
+        assert "Map" in _call(client, "bookstack_chapter_get", {"chapter_id": 3})
         assert "new-chapter" in _call(
             client,
-            "bookstack_chapters_create",
+            "bookstack_chapter_create",
             {"book_id": 5, "name": "New", "priority": 0},
         )
         assert upstream.calls[-1].body["priority"] == 0
         assert "updated" in _call(
-            client, "bookstack_chapters_update", {"chapter_id": 3, "priority": 0}
+            client, "bookstack_chapter_update", {"chapter_id": 3, "priority": 0}
         )
         assert upstream.calls[-1].body == {"priority": 0}
-        assert "deleted" in _call(client, "bookstack_chapters_delete", {"chapter_id": 3})
+        assert "deleted" in _call(client, "bookstack_chapter_delete", {"chapter_id": 3})
 
         # BookStack pages
         assert "Map" in _call(client, "bookstack_pages_list", {"chapter_id": 3})
@@ -626,7 +626,7 @@ def test_writes_exact_paths_payloads_and_results() -> None:
         }
         assert "new-page" in _call(
             client,
-            "bookstack_pages_create",
+            "bookstack_page_create",
             {"name": "New page", "content": "# Hi", "chapter_id": 3, "priority": 0},
         )
         assert upstream.calls[-1].body == {
@@ -637,17 +637,17 @@ def test_writes_exact_paths_payloads_and_results() -> None:
         }
         assert "updated" in _call(
             client,
-            "bookstack_pages_update",
+            "bookstack_page_update",
             {"page_id": 42, "content": "<p>x</p>", "format": "html", "tags": []},
         )
         assert upstream.calls[-1].body == {"html": "<p>x</p>", "tags": []}
-        assert "deleted" in _call(client, "bookstack_pages_delete", {"page_id": 42})
+        assert "deleted" in _call(client, "bookstack_page_delete", {"page_id": 42})
 
         # Linkding
-        assert "FastMCP Docs" in _call(client, "linkding_get_bookmark", {"bookmark_id": 9})
+        assert "FastMCP Docs" in _call(client, "linkding_bookmark_get", {"bookmark_id": 9})
         out = _call(
             client,
-            "linkding_create_bookmark",
+            "linkding_bookmark_create",
             {
                 "url": "https://example.com",
                 "title": "Example",
@@ -666,7 +666,7 @@ def test_writes_exact_paths_payloads_and_results() -> None:
         }
         out = _call(
             client,
-            "linkding_update_bookmark",
+            "linkding_bookmark_update",
             {"bookmark_id": 9, "notes": "", "tags": [], "unread": False, "is_archived": False},
         )
         assert '"updated": true' in out
@@ -676,7 +676,7 @@ def test_writes_exact_paths_payloads_and_results() -> None:
             "unread": False,
             "is_archived": False,
         }
-        assert "deleted" in _call(client, "linkding_delete_bookmark", {"bookmark_id": 9})
+        assert "deleted" in _call(client, "linkding_bookmark_delete", {"bookmark_id": 9})
         assert upstream.calls[-1].method == "DELETE"
 
         # Immich albums
@@ -701,11 +701,11 @@ def test_writes_exact_paths_payloads_and_results() -> None:
         assert '"updated": true' in out
         assert upstream.calls[-1].body == {"description": None, "order": "asc"}
 
-        out = _call(client, "immich_album_add_assets", {"album_id": "alb1", "asset_ids": ["a1"]})
+        out = _call(client, "immich_album_assets_add", {"album_id": "alb1", "asset_ids": ["a1"]})
         assert '"succeeded": 1' in out
         assert upstream.calls[-1].body == {"ids": ["a1"]}
         out = _call(
-            client, "immich_album_remove_assets", {"album_id": "alb1", "asset_ids": ["a1"]}
+            client, "immich_album_assets_remove", {"album_id": "alb1", "asset_ids": ["a1"]}
         )
         assert upstream.calls[-1].method == "DELETE"
         assert upstream.calls[-1].body == {"ids": ["a1"]}
@@ -744,7 +744,7 @@ def test_per_user_isolation_and_missing_credentials() -> None:
     with TestClient(app) as client:
         _call(
             client,
-            "outline_collections_create",
+            "outline_collection_create",
             {"name": "IL Docs"},
             headers=IL_HEADERS,
         )
@@ -752,13 +752,13 @@ def test_per_user_isolation_and_missing_credentials() -> None:
 
         _call(
             client,
-            "outline_collections_create",
+            "outline_collection_create",
             {"name": "Alice Docs"},
             headers=ALICE_HEADERS,
         )
         assert upstream.calls[-1].authorization == "Bearer alice-out-token"
 
-        _call(client, "linkding_create_bookmark", {"url": "https://example.com"}, ALICE_HEADERS)
+        _call(client, "linkding_bookmark_create", {"url": "https://example.com"}, ALICE_HEADERS)
         assert upstream.calls[-1].authorization == "Token alice-ld-token"
 
         _call(client, "immich_album_create", {"album_name": "Alice"}, ALICE_HEADERS)
@@ -766,7 +766,7 @@ def test_per_user_isolation_and_missing_credentials() -> None:
 
         _call(
             client,
-            "bookstack_pages_create",
+            "bookstack_page_create",
             {"name": "Alice page", "content": "x", "book_id": 5},
             ALICE_HEADERS,
         )
@@ -775,7 +775,7 @@ def test_per_user_isolation_and_missing_credentials() -> None:
         before = len(upstream.calls)
         guest = _call(
             client,
-            "outline_collections_create",
+            "outline_collection_create",
             {"name": "Guest Docs"},
             headers=GUEST_HEADERS,
         )
@@ -788,14 +788,14 @@ def test_existing_read_tools_still_work() -> None:
     app = build_app(_make_cfg(), transport=httpx.MockTransport(upstream.handler))
     with TestClient(app) as client:
         assert "Homelab" in _call(client, "outline_collections_list", {})
-        assert "MCP Guide" in _call(client, "outline_search", {"query": "MCP"})
-        assert "# Guide" in _call(client, "outline_get_document", {"document_id": "doc1"})
+        assert "MCP Guide" in _call(client, "outline_documents_search", {"query": "MCP"})
+        assert "# Guide" in _call(client, "outline_document_get", {"document_id": "doc1"})
         assert "Network Map" in _call(client, "bookstack_search", {"query": "Network"})
-        assert "vmm & app" in _call(client, "bookstack_get_page", {"page_id": 42})
-        assert "FastMCP Docs" in _call(client, "linkding_search", {"tag": "mcp"})
-        assert "seoul.jpg" in _call(client, "immich_search_smart", {"query": "seoul"})
+        assert "vmm & app" in _call(client, "bookstack_page_get", {"page_id": 42})
+        assert "FastMCP Docs" in _call(client, "linkding_bookmarks_search", {"tag": "mcp"})
+        assert "seoul.jpg" in _call(client, "immich_assets_search", {"query": "seoul"})
         assert "Jeju" in _call(client, "immich_albums_list", {})
-        assert "2" in _call(client, "immich_statistics", {})
+        assert "2" in _call(client, "immich_statistics_get", {})
 
 
 def test_mutation_annotations_are_explicit() -> None:
@@ -804,31 +804,31 @@ def test_mutation_annotations_are_explicit() -> None:
     with TestClient(app) as client:
         tools = _tools(client)
         expected = {
-            "outline_collections_create": (False, False),
-            "outline_collections_update": (True, True),
-            "outline_collections_delete": (True, True),
-            "outline_documents_create": (False, False),
-            "outline_documents_update": (True, True),
-            "outline_documents_archive": (False, True),
-            "outline_documents_unpublish": (False, True),
-            "outline_documents_delete": (True, True),
-            "bookstack_books_create": (False, False),
-            "bookstack_books_update": (True, True),
-            "bookstack_books_delete": (True, True),
-            "bookstack_chapters_create": (False, False),
-            "bookstack_chapters_update": (True, True),
-            "bookstack_chapters_delete": (True, True),
-            "bookstack_pages_create": (False, False),
-            "bookstack_pages_update": (True, True),
-            "bookstack_pages_delete": (True, True),
-            "linkding_create_bookmark": (True, False),
-            "linkding_update_bookmark": (True, True),
-            "linkding_delete_bookmark": (True, True),
+            "outline_collection_create": (False, False),
+            "outline_collection_update": (True, True),
+            "outline_collection_delete": (True, True),
+            "outline_document_create": (False, False),
+            "outline_document_update": (True, True),
+            "outline_document_archive": (False, True),
+            "outline_document_unpublish": (False, True),
+            "outline_document_delete": (True, True),
+            "bookstack_book_create": (False, False),
+            "bookstack_book_update": (True, True),
+            "bookstack_book_delete": (True, True),
+            "bookstack_chapter_create": (False, False),
+            "bookstack_chapter_update": (True, True),
+            "bookstack_chapter_delete": (True, True),
+            "bookstack_page_create": (False, False),
+            "bookstack_page_update": (True, True),
+            "bookstack_page_delete": (True, True),
+            "linkding_bookmark_create": (True, False),
+            "linkding_bookmark_update": (True, True),
+            "linkding_bookmark_delete": (True, True),
             "immich_album_create": (False, False),
             "immich_album_update": (True, True),
             "immich_album_delete": (True, True),
-            "immich_album_add_assets": (False, True),
-            "immich_album_remove_assets": (False, True),
+            "immich_album_assets_add": (False, True),
+            "immich_album_assets_remove": (False, True),
             "immich_asset_update": (True, True),
             "immich_asset_trash": (True, True),
         }
@@ -847,13 +847,13 @@ def test_failures_204_redirects_and_validation() -> None:
     app = build_app(_make_cfg(), transport=httpx.MockTransport(upstream.handler))
     with TestClient(app) as client:
         conflict = _call(
-            client, "outline_documents_update", {"document_id": "doc1", "text": "conflict"}
+            client, "outline_document_update", {"document_id": "doc1", "text": "conflict"}
         )
         assert "409" in conflict
         assert "il-out-token" not in conflict
 
         precondition = _call(
-            client, "outline_documents_update", {"document_id": "doc1", "title": "precondition"}
+            client, "outline_document_update", {"document_id": "doc1", "title": "precondition"}
         )
         assert "412" in precondition
 
@@ -861,7 +861,7 @@ def test_failures_204_redirects_and_validation() -> None:
         before = len(upstream.calls)
         redirected = _call(
             client,
-            "linkding_create_bookmark",
+            "linkding_bookmark_create",
             {"url": "https://redirect.example"},
         )
         assert "Error" in redirected
@@ -872,12 +872,12 @@ def test_failures_204_redirects_and_validation() -> None:
 
         # Empty updates are rejected before any HTTP call.
         for name, args in (
-            ("outline_documents_update", {"document_id": "doc1"}),
-            ("outline_collections_update", {"collection_id": "col1"}),
-            ("bookstack_books_update", {"book_id": 5}),
-            ("bookstack_chapters_update", {"chapter_id": 3}),
-            ("bookstack_pages_update", {"page_id": 42}),
-            ("linkding_update_bookmark", {"bookmark_id": 9}),
+            ("outline_document_update", {"document_id": "doc1"}),
+            ("outline_collection_update", {"collection_id": "col1"}),
+            ("bookstack_book_update", {"book_id": 5}),
+            ("bookstack_chapter_update", {"chapter_id": 3}),
+            ("bookstack_page_update", {"page_id": 42}),
+            ("linkding_bookmark_update", {"bookmark_id": 9}),
             ("immich_album_update", {"album_id": "alb1"}),
             ("immich_asset_update", {"asset_id": "a1"}),
         ):
@@ -888,12 +888,12 @@ def test_failures_204_redirects_and_validation() -> None:
 
         # Empty IDs and payloads are rejected without HTTP calls.
         for name, args in (
-            ("outline_documents_delete", {"document_id": "  "}),
-            ("bookstack_pages_delete", {"page_id": 0}),
-            ("bookstack_pages_create", {"name": "x", "content": "x", "book_id": 5, "chapter_id": 3}),
-            ("bookstack_pages_update", {"page_id": 42, "book_id": 5, "chapter_id": 3}),
-            ("linkding_delete_bookmark", {"bookmark_id": 0}),
-            ("immich_album_add_assets", {"album_id": "alb1", "asset_ids": []}),
+            ("outline_document_delete", {"document_id": "  "}),
+            ("bookstack_page_delete", {"page_id": 0}),
+            ("bookstack_page_create", {"name": "x", "content": "x", "book_id": 5, "chapter_id": 3}),
+            ("bookstack_page_update", {"page_id": 42, "book_id": 5, "chapter_id": 3}),
+            ("linkding_bookmark_delete", {"bookmark_id": 0}),
+            ("immich_album_assets_add", {"album_id": "alb1", "asset_ids": []}),
             ("immich_asset_trash", {"asset_ids": []}),
             ("immich_asset_update", {"asset_id": "", "rating": 3}),
         ):
@@ -902,23 +902,23 @@ def test_failures_204_redirects_and_validation() -> None:
             assert "Error" in result
             assert len(upstream.calls) == before
 
-        bad_url = _call(client, "linkding_create_bookmark", {"url": "ftp://example.com"})
+        bad_url = _call(client, "linkding_bookmark_create", {"url": "ftp://example.com"})
         assert "http:// or https://" in bad_url
 
         # 204 responses must not be parsed as JSON.
-        assert "deleted" in _call(client, "bookstack_pages_delete", {"page_id": 42})
+        assert "deleted" in _call(client, "bookstack_page_delete", {"page_id": 42})
         assert "deleted" in _call(client, "immich_album_delete", {"album_id": "alb1"})
         assert "trashed" in _call(client, "immich_asset_trash", {"asset_ids": ["a1"]})
-        assert "deleted" in _call(client, "linkding_delete_bookmark", {"bookmark_id": 9})
+        assert "deleted" in _call(client, "linkding_bookmark_delete", {"bookmark_id": 9})
 
 
 def test_verified_backend_limits_and_linkding_tag_normalization() -> None:
     upstream = MockUpstream()
     with TestClient(build_app(_make_cfg(), transport=httpx.MockTransport(upstream.handler))) as client:
         count = len(upstream.calls)
-        assert "100" in _call(client, "outline_collections_create", {"name": "x" * 101})
-        assert "512" in _call(client, "linkding_create_bookmark", {"url": "https://example.com", "title": "x" * 513})
+        assert "100" in _call(client, "outline_collection_create", {"name": "x" * 101})
+        assert "512" in _call(client, "linkding_bookmark_create", {"url": "https://example.com", "title": "x" * 513})
         assert len(upstream.calls) == count
-        result = _call(client, "linkding_create_bookmark", {"url": "https://example.com", "tags": ["machine learning"]})
+        result = _call(client, "linkding_bookmark_create", {"url": "https://example.com", "tags": ["machine learning"]})
         assert '"saved": true' in result
         assert upstream.calls[-1].body["tag_names"] == ["machine-learning"]

@@ -275,7 +275,7 @@ def test_sure_writes_use_rest_and_keep_mcp_reads() -> None:
     app = build_app(_make_cfg(), transport=httpx.MockTransport(_handler(records)))
     with TestClient(app) as client:
         # Existing read stays on Sure's MCP endpoint even while writes use REST.
-        assert "MCP Checking" in _call(client, HOME, "alice@example.internal", "sure_accounts_summary", {})
+        assert "MCP Checking" in _call(client, HOME, "alice@example.internal", "sure_accounts_summary_get", {})
         mcp_req = [r for r in records if r.url.path == "/mcp"]
         assert len(mcp_req) == 1 and json.loads(mcp_req[0].content)["params"]["name"] == "get_accounts"
 
@@ -509,7 +509,7 @@ def test_mastodon_status_writes_form_payloads_and_reactions() -> None:
             client,
             HOME,
             "alice@example.internal",
-            "mastodon_status_edit",
+            "mastodon_status_update",
             {"status_id": "s-new", "status": "Edited", "spoiler_text": "", "sensitive": False},
         )
         assert "Edited" in edited
@@ -570,7 +570,7 @@ def test_forgejo_writes_files_issues_and_admin_boundary() -> None:
         }
 
         assert "closed" in _call(
-            client, OPS, "alice@example.internal", "forgejo_issue_edit",
+            client, OPS, "alice@example.internal", "forgejo_issue_update",
             {"owner": "il", "repo": "mcp", "index": 1, "state": "closed"},
         )
         assert json.loads(_last(records, "PATCH", "/api/v1/repos/il/mcp/issues/1").content) == {
@@ -586,7 +586,7 @@ def test_forgejo_writes_files_issues_and_admin_boundary() -> None:
         }
 
         assert "Updated comment" in _call(
-            client, OPS, "alice@example.internal", "forgejo_issue_comment_edit",
+            client, OPS, "alice@example.internal", "forgejo_issue_comment_update",
             {"owner": "il", "repo": "mcp", "comment_id": 55, "body": "Updated comment"},
         )
         assert json.loads(_last(records, "PATCH", "/api/v1/repos/il/mcp/issues/comments/55").content) == {
@@ -743,7 +743,7 @@ def test_new_mutations_expose_accurate_annotations() -> None:
             "tandoor_shopping_entry_update": (False, True, True),
             "tandoor_shopping_entry_delete": (False, True, True),
             "mastodon_status_create": (False, False, False),
-            "mastodon_status_edit": (False, True, True),
+            "mastodon_status_update": (False, True, True),
             "mastodon_status_delete": (False, True, True),
             "mastodon_status_bookmark": (False, False, True),
             "mastodon_status_favourite": (False, False, True),
@@ -757,13 +757,13 @@ def test_new_mutations_expose_accurate_annotations() -> None:
 
         expected_ops = {
             "forgejo_repo_create": (False, False, False),
-            "forgejo_repo_edit": (False, True, True),
+            "forgejo_repo_update": (False, True, True),
             "forgejo_repo_delete": (False, True, True),
             "forgejo_issue_create": (False, False, False),
-            "forgejo_issue_edit": (False, True, True),
+            "forgejo_issue_update": (False, True, True),
             "forgejo_issue_delete": (False, True, True),
             "forgejo_issue_comment_create": (False, False, False),
-            "forgejo_issue_comment_edit": (False, True, True),
+            "forgejo_issue_comment_update": (False, True, True),
             "forgejo_issue_comment_delete": (False, True, True),
             "forgejo_file_create": (False, False, False),
             "forgejo_file_update": (False, True, False),
@@ -777,7 +777,7 @@ def test_new_mutations_expose_accurate_annotations() -> None:
             assert annotations["openWorldHint"] is True
 
         # Existing read tool names remain available for compatibility.
-        assert "sure_accounts_summary" in home
+        assert "sure_accounts_summary_get" in home
         assert "tandoor_recipes_search" in home
-        assert "mastodon_bookmarks" in home
+        assert "mastodon_bookmarks_list" in home
         assert "forgejo_repos_list" in ops

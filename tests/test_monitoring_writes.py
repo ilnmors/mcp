@@ -73,12 +73,12 @@ def test_prometheus_range_metadata_and_filtered_alerts():
         assert request.url.params["start"] == "0"
         return httpx.Response(200, json={"status": "success", "data": ["lab"]})
     with client_for(handler) as client:
-        data = json.loads(call(client, "prometheus_query_range", {"promql": "up", "start": "0", "end": "60"}))
+        data = json.loads(call(client, "prometheus_range_query", {"promql": "up", "start": "0", "end": "60"}))
         assert data["data"]["result"][0]["values"] == [[0, "1"], [60, "0"]]
-        for name, extra in (("prometheus_labels", {}), ("prometheus_label_values", {"label": "job"}), ("prometheus_series", {})):
+        for name, extra in (("prometheus_labels_list", {}), ("prometheus_label_values_list", {"label": "job"}), ("prometheus_series_list", {})):
             result = json.loads(call(client, name, {"selectors": ['up{job="lab"}'], "start": "0", **extra}))
             assert result["data"] == ["lab"]
-        alerts = json.loads(call(client, "prometheus_alerts", {"state": "firing", "alertname": "CPU"}))
+        alerts = json.loads(call(client, "prometheus_alerts_list", {"state": "firing", "alertname": "CPU"}))
         assert alerts["count"] == 1 and alerts["alerts"][0]["state"] == "firing"
     assert len(seen) == 5
 
@@ -88,13 +88,13 @@ def test_prometheus_invalid_ranges_and_metadata_never_reach_upstream():
         raise AssertionError("invalid input reached upstream")
     with client_for(handler) as client:
         invalid = [
-            ("prometheus_query_range", {"promql": "up", "start": "0", "end": "100000", "step_seconds": 1}),
-            ("prometheus_query_range", {"promql": "up", "start": "60", "end": "0"}),
-            ("prometheus_query_range", {"promql": "up", "start": "0", "end": "60", "step_seconds": 0}),
-            ("prometheus_query_range", {"promql": "up", "start": "2026-11-30", "end": "60"}),
-            ("prometheus_label_values", {"label": "../series"}),
-            ("prometheus_series", {"selectors": []}),
-            ("prometheus_alerts", {"state": "unknown"}),
+            ("prometheus_range_query", {"promql": "up", "start": "0", "end": "100000", "step_seconds": 1}),
+            ("prometheus_range_query", {"promql": "up", "start": "60", "end": "0"}),
+            ("prometheus_range_query", {"promql": "up", "start": "0", "end": "60", "step_seconds": 0}),
+            ("prometheus_range_query", {"promql": "up", "start": "2026-11-30", "end": "60"}),
+            ("prometheus_label_values_list", {"label": "../series"}),
+            ("prometheus_series_list", {"selectors": []}),
+            ("prometheus_alerts_list", {"state": "unknown"}),
         ]
         for name, arguments in invalid:
             response = rpc(client, "tools/call", {"name": name, "arguments": arguments}).json()["result"]
@@ -116,7 +116,7 @@ def test_loki_push_and_private_query_filters():
         return httpx.Response(200, json={"data": {"result": []}})
     with client_for(handler) as c:
         assert '"count": 2' in call(c, "loki_logs_write", {"labels": {"job": "mcp"}, "lines": ["one", "two"], "timestamp_ns": "1000000000000000000"})
-        assert '"count": 0' in call(c, "loki_query_logs", {"contains": 'hello" | json'})
+        assert '"count": 0' in call(c, "loki_logs_query", {"contains": 'hello" | json'})
         assert "Error:" in call(c, "loki_logs_write", {"labels": {"unit": "quartermaster.service"}, "lines": ["private"]})
         assert "Error:" in call(c, "loki_logs_write", {"labels": {"invalid-label": "x"}, "lines": ["x"]})
     assert len(seen) == 2

@@ -1,4 +1,4 @@
-"""OxiCloud adapter (per-user isolated): CalDAV, CardDAV, and WebDAV."""
+"""OxiCloud adapter (per-user isolated): CalDAV, CardDAV, and WebDAV, plus share-link and trash REST coverage (0.10.1)."""
 
 from __future__ import annotations
 
@@ -1014,7 +1014,7 @@ def register(mcp: Any, cfg: AppConfig, transport: httpx.AsyncBaseTransport | Non
         return [f"{dav_root}/{quote(username, safe='')}/", f"{dav_root}/"]
 
     @mcp.tool(annotations=_read_annotations())
-    async def oxicloud_calendar_list(
+    async def oxicloud_events_list(
         start_date: str = "",
         end_date: str = "",
         calendar_path: str = "",
@@ -1175,7 +1175,7 @@ def register(mcp: Any, cfg: AppConfig, transport: httpx.AsyncBaseTransport | Non
             return f"Error listing OxiCloud WebDAV: {sanitize_error(exc, (password,))}"
 
     @mcp.tool(annotations=_read_annotations())
-    async def oxicloud_files_read_text(
+    async def oxicloud_file_text_read(
         path: str,
         limit_chars: int = 6000,
         offset: int = 0,
@@ -1298,7 +1298,7 @@ def register(mcp: Any, cfg: AppConfig, transport: httpx.AsyncBaseTransport | Non
             return f"Error reading OxiCloud file: {sanitize_error(exc, (password,))}"
 
     @mcp.tool(annotations=_read_annotations())
-    async def oxicloud_files_read_bytes(
+    async def oxicloud_file_bytes_read(
         path: str,
         offset: int = 0,
         length: int = _DEFAULT_BINARY_CHUNK,
@@ -1516,7 +1516,7 @@ def register(mcp: Any, cfg: AppConfig, transport: httpx.AsyncBaseTransport | Non
             return f"Error searching OxiCloud files: {sanitize_error(exc, (password,))}"
 
     @mcp.tool(annotations=_read_annotations())
-    async def oxicloud_calendar_collections() -> str:
+    async def oxicloud_calendars_list() -> str:
         """List the logged-in user's CalDAV calendar collections with usable collection paths."""
         username, password = await _get_user_auth(cfg)
         try:
@@ -1960,7 +1960,7 @@ def register(mcp: Any, cfg: AppConfig, transport: httpx.AsyncBaseTransport | Non
             return f"Error listing OxiCloud contacts: {sanitize_error(exc, (password,))}"
 
     @mcp.tool(annotations=_read_annotations())
-    async def oxicloud_contact_groups(
+    async def oxicloud_contact_groups_list(
         addressbook_path: str = "",
         limit: int = 50,
         offset: int = 0,
@@ -2004,7 +2004,7 @@ def register(mcp: Any, cfg: AppConfig, transport: httpx.AsyncBaseTransport | Non
             return f"Error listing OxiCloud contact groups: {sanitize_error(exc, (password,))}"
 
     @mcp.tool(annotations=_read_annotations())
-    async def oxicloud_files_stat(path: str) -> str:
+    async def oxicloud_file_stat_get(path: str) -> str:
         """Get size, content type, modification time and ETag for a WebDAV file (read-only)."""
         username, password = await _get_user_auth(cfg)
         try:
@@ -2379,7 +2379,7 @@ def register(mcp: Any, cfg: AppConfig, transport: httpx.AsyncBaseTransport | Non
             return f"Error writing OxiCloud binary file: {sanitize_error(exc, (password,))}"
 
     @mcp.tool(annotations=_write_annotations(destructive=False, idempotent=False))
-    async def oxicloud_file_create_bytes(path: str, content_base64: str, mime_type: str = "application/octet-stream") -> str:
+    async def oxicloud_file_bytes_create(path: str, content_base64: str, mime_type: str = "application/octet-stream") -> str:
         """Create a binary file from strict base64 with If-None-Match: *; never overwrite.
 
         Payload bytes must fit the configured webdav_max_bytes limit. mime_type
@@ -2388,7 +2388,7 @@ def register(mcp: Any, cfg: AppConfig, transport: httpx.AsyncBaseTransport | Non
         return await _write_binary_file(path, content_base64, mime_type, None)
 
     @mcp.tool(annotations=_write_annotations(destructive=True, idempotent=True))
-    async def oxicloud_file_update_bytes(path: str, content_base64: str, etag: str, mime_type: str = "application/octet-stream") -> str:
+    async def oxicloud_file_bytes_update(path: str, content_base64: str, etag: str, mime_type: str = "application/octet-stream") -> str:
         """Replace a binary file from strict base64 using a required strong quoted ETag.
 
         Sends If-Match, refusing a changed resource. Payload bytes must fit the
@@ -2397,7 +2397,7 @@ def register(mcp: Any, cfg: AppConfig, transport: httpx.AsyncBaseTransport | Non
         return await _write_binary_file(path, content_base64, mime_type, etag)
 
     @mcp.tool(annotations=_write_annotations(destructive=False, idempotent=False))
-    async def oxicloud_file_create_text(path: str, content: str) -> str:
+    async def oxicloud_file_text_create(path: str, content: str) -> str:
         """Create a UTF-8 text file under the WebDAV root with If-None-Match: * (never overwrites)."""
         username, password = await _get_user_auth(cfg)
         try:
@@ -2426,7 +2426,7 @@ def register(mcp: Any, cfg: AppConfig, transport: httpx.AsyncBaseTransport | Non
             return f"Error creating OxiCloud text file: {sanitize_error(exc, (password,))}"
 
     @mcp.tool(annotations=_write_annotations(destructive=True, idempotent=True))
-    async def oxicloud_file_update_text(path: str, content: str, etag: str = "") -> str:
+    async def oxicloud_file_text_update(path: str, content: str, etag: str = "") -> str:
         """Replace a UTF-8 text file, sending If-Match when an ETag is supplied."""
         username, password = await _get_user_auth(cfg)
         try:
@@ -2492,7 +2492,7 @@ def register(mcp: Any, cfg: AppConfig, transport: httpx.AsyncBaseTransport | Non
                     "requested_path": target,
                     "display_name": name,
                     "note": (
-                        "OxiCloud assigns the new calendar id; run oxicloud_calendar_collections "
+                        "OxiCloud assigns the new calendar id; run oxicloud_calendars_list "
                         "to read the created collection path."
                     ),
                 },
@@ -2728,5 +2728,271 @@ def register(mcp: Any, cfg: AppConfig, transport: httpx.AsyncBaseTransport | Non
             )
         except Exception as exc:
             return f"Error copying OxiCloud file or folder: {sanitize_error(exc, (password,))}"
+
+    # --- Share links (REST /api/shares, verified against OxiCloud v0.10.1) --
+
+    _SHARE_ITEM_TYPES = ("file", "folder")
+
+    @mcp.tool(annotations=_read_annotations())
+    async def oxicloud_shares_list(
+        item_id: str = "",
+        item_type: str = "",
+        limit: int = 25,
+        page: int = 1,
+    ) -> str:
+        """List the logged-in user's OxiCloud share links with their URLs (read-only).
+
+        Uses ``GET /api/shares`` (page/per_page paging). Pass item_id together with
+        item_type ("file" or "folder") to list only the shares of one item; that
+        upstream variant is unpaged and returns every share of the item.
+        """
+        username, password = await _get_user_auth(cfg)
+        try:
+            page_limit = max(1, min(int(limit), 100))
+            page_no = max(1, int(page))
+            params: dict[str, Any] = {}
+            item_filter = bool((item_id or "").strip())
+            if item_filter:
+                kind = (item_type or "").strip().lower()
+                if kind not in _SHARE_ITEM_TYPES:
+                    raise ValueError("item_type must be 'file' or 'folder' when item_id is given.")
+                params["item_id"] = _single_line(item_id, "item_id", 128, required=True)
+                params["item_type"] = kind
+            else:
+                params["page"] = page_no
+                params["per_page"] = page_limit + 1
+            async with _dav_client(username, password) as client:
+                resp = await client.get("/api/shares", params=params)
+                resp.raise_for_status()
+                rows = resp.json()
+                if not isinstance(rows, list):
+                    raise ValueError("upstream returned an unexpected shares response shape")
+                rows = [row for row in rows if isinstance(row, dict)]
+            if item_filter:
+                # The upstream per-item variant is unpaged; return everything it sent.
+                page_rows = rows
+                has_more = False
+            else:
+                page_rows = rows[:page_limit]
+                has_more = len(rows) > page_limit
+            shares = [
+                {
+                    "id": row.get("id"),
+                    "item_id": row.get("item_id"),
+                    "item_name": row.get("item_name"),
+                    "item_type": row.get("item_type"),
+                    "token": row.get("token"),
+                    "url": row.get("url"),
+                    "has_password": row.get("has_password"),
+                    "expires_at": row.get("expires_at"),
+                    "created_at": row.get("created_at"),
+                    "created_by": row.get("created_by"),
+                    "access_count": row.get("access_count"),
+                    "max_downloads": row.get("max_downloads"),
+                    "download_count": row.get("download_count"),
+                }
+                for row in page_rows
+                if isinstance(row, dict)
+            ]
+            return format_json(
+                {
+                    "item_id": item_id.strip() or None,
+                    "count": len(shares),
+                    "limit": page_limit,
+                    "page": page_no,
+                    "has_more": has_more,
+                    "next_page": page_no + 1 if has_more else None,
+                    "shares": shares,
+                },
+                max_chars=max_chars,
+            )
+        except Exception as exc:
+            return f"Error listing OxiCloud shares: {sanitize_error(exc, (password,))}"
+
+    @mcp.tool(annotations=_write_annotations(destructive=False, idempotent=False))
+    async def oxicloud_share_create(
+        item_id: str,
+        item_type: str,
+        item_name: str = "",
+        password: str = "",
+        expires_at: str = "",
+        max_downloads: int = 0,
+    ) -> str:
+        """Create an OxiCloud share link for a file or folder and return its public URL.
+
+        item_type is "file" or "folder"; item_id is the resource UUID. password,
+        expires_at (RFC 3339 datetime or epoch seconds) and max_downloads
+        (positive integer, 0 = unlimited) are optional.
+        """
+        username, password_auth = await _get_user_auth(cfg)
+        try:
+            body: dict[str, Any] = {
+                "item_id": _single_line(item_id, "item_id", 128, required=True),
+                "item_type": _single_line(item_type, "item_type", 16, required=True).lower(),
+            }
+            if body["item_type"] not in _SHARE_ITEM_TYPES:
+                raise ValueError("item_type must be 'file' or 'folder'.")
+            name_value = _single_line(item_name, "item_name", 512)
+            if name_value:
+                body["item_name"] = name_value
+            password_value = _single_line(password, "password", 256)
+            if password_value:
+                body["password"] = password_value
+            expires_value = _single_line(expires_at, "expires_at", 64)
+            if expires_value:
+                if expires_value.isdigit():
+                    body["expires_at"] = int(expires_value)
+                else:
+                    try:
+                        datetime.fromisoformat(expires_value.replace("Z", "+00:00"))
+                    except ValueError as exc:
+                        raise ValueError(
+                            "expires_at must be epoch seconds or an ISO-8601/RFC 3339 datetime."
+                        ) from exc
+                    body["expires_at"] = expires_value
+            if int(max_downloads) < 0:
+                raise ValueError("max_downloads must be a non-negative integer (0 = unlimited).")
+            if int(max_downloads) > 0:
+                body["max_downloads"] = int(max_downloads)
+        except ValueError as exc:
+            return f"Error creating OxiCloud share: {exc}"
+        try:
+            async with _dav_client(username, password_auth) as client:
+                resp = await client.post("/api/shares", json=body)
+                _check_write_response(resp, "create share", allowed=(200, 201))
+                share = resp.json()
+            return format_json(
+                {
+                    "created": True,
+                    "id": share.get("id") if isinstance(share, dict) else None,
+                    "url": share.get("url") if isinstance(share, dict) else None,
+                    "share": share,
+                },
+                max_chars=max_chars,
+            )
+        except Exception as exc:
+            return f"Error creating OxiCloud share: {sanitize_error(exc, (password_auth,))}"
+
+    @mcp.tool(annotations=_write_annotations(destructive=True, idempotent=True))
+    async def oxicloud_share_delete(share_id: str) -> str:
+        """Revoke an OxiCloud share link by its share ID; the underlying file or folder is kept."""
+        username, password = await _get_user_auth(cfg)
+        try:
+            share = _single_line(share_id, "share_id", 64, required=True)
+            try:
+                uuid.UUID(share)
+            except ValueError as exc:
+                raise ValueError("share_id must be a share UUID.") from exc
+        except (ValueError, AttributeError) as exc:
+            return f"Error deleting OxiCloud share: {exc}"
+        try:
+            async with _dav_client(username, password) as client:
+                resp = await client.delete(f"/api/shares/{quote(share, safe='')}")
+                _check_write_response(resp, "delete share", allowed=(200, 204))
+            return format_json({"deleted": True, "id": share}, max_chars=max_chars)
+        except Exception as exc:
+            return f"Error deleting OxiCloud share: {sanitize_error(exc, (password,))}"
+
+    # --- Trash (REST /api/trash, verified against OxiCloud v0.10.1) ---------
+
+    @mcp.tool(annotations=_read_annotations())
+    async def oxicloud_trash_items_list(
+        limit: int = 50,
+        cursor: str = "",
+        order_by: str = "",
+        resource_types: str = "",
+        reverse: bool = False,
+    ) -> str:
+        """List the logged-in user's OxiCloud trashed files and folders (cursor-paged, read-only).
+
+        Uses ``GET /api/trash/resources``. Follow ``next_cursor`` until ``has_more``
+        is false; pass the opaque ``cursor`` back unchanged and keep ``order_by``
+        and ``reverse`` stable across pages (upstream refuses a cursor whose sort
+        changed). order_by is one of expires_at (default), trashed_at, name, type,
+        size; resource_types filters ("file", "folder" or "file,folder").
+        """
+        username, password = await _get_user_auth(cfg)
+        try:
+            page_limit = max(1, min(int(limit), 200))
+            params: dict[str, Any] = {"limit": page_limit}
+            cursor_value = _single_line(cursor, "cursor", 512)
+            if cursor_value:
+                params["cursor"] = cursor_value
+            order_value = _single_line(order_by, "order_by", 32)
+            if order_value:
+                if order_value not in ("expires_at", "trashed_at", "name", "type", "size"):
+                    raise ValueError(
+                        "order_by must be one of: expires_at, trashed_at, name, type, size."
+                    )
+                params["order_by"] = order_value
+            types_value = _single_line(resource_types, "resource_types", 64)
+            if types_value:
+                kinds = [part.strip().lower() for part in types_value.split(",") if part.strip()]
+                if not kinds or any(kind not in _SHARE_ITEM_TYPES for kind in kinds):
+                    raise ValueError("resource_types must be 'file', 'folder' or 'file,folder'.")
+                params["resource_types"] = ",".join(kinds)
+            if reverse:
+                params["reverse"] = "true"
+            async with _dav_client(username, password, follow_redirects=True) as client:
+                resp = await client.get("/api/trash/resources", params=params)
+                resp.raise_for_status()
+                payload = resp.json()
+                if not isinstance(payload, dict) or not isinstance(payload.get("items"), list):
+                    raise ValueError("upstream returned an unexpected trash response shape")
+                items = [item for item in payload["items"] if isinstance(item, dict)]
+                next_cursor = payload.get("next_cursor")
+            return format_json(
+                {
+                    "count": len(items),
+                    "limit": page_limit,
+                    "cursor": cursor_value or None,
+                    "next_cursor": next_cursor if isinstance(next_cursor, str) and next_cursor else None,
+                    "has_more": bool(next_cursor),
+                    "items": items,
+                },
+                max_chars=max_chars,
+            )
+        except Exception as exc:
+            return f"Error listing OxiCloud trash: {sanitize_error(exc, (password,))}"
+
+    @mcp.tool(annotations=_write_annotations(destructive=False, idempotent=False))
+    async def oxicloud_trash_item_restore(trash_id: str) -> str:
+        """Restore one OxiCloud trashed item to its original location by its trash/resource id."""
+        username, password = await _get_user_auth(cfg)
+        try:
+            trash = _single_line(trash_id, "trash_id", 64, required=True)
+            try:
+                uuid.UUID(trash)
+            except ValueError as exc:
+                raise ValueError("trash_id must be a trashed item UUID.") from exc
+        except (ValueError, AttributeError) as exc:
+            return f"Error restoring OxiCloud trash item: {exc}"
+        try:
+            async with _dav_client(username, password) as client:
+                resp = await client.post(f"/api/trash/{quote(trash, safe='')}/restore")
+                _check_write_response(resp, "restore trash item", allowed=(200,))
+                body = resp.json() if resp.content else {}
+            return format_json(
+                {"restored": True, "id": trash, "result": body if isinstance(body, dict) else {}},
+                max_chars=max_chars,
+            )
+        except Exception as exc:
+            return f"Error restoring OxiCloud trash item: {sanitize_error(exc, (password,))}"
+
+    @mcp.tool(annotations=_write_annotations(destructive=True, idempotent=True))
+    async def oxicloud_trash_empty() -> str:
+        """Permanently empty the logged-in user's OxiCloud trash (destroys every trashed item; irreversible)."""
+        username, password = await _get_user_auth(cfg)
+        try:
+            async with _dav_client(username, password) as client:
+                resp = await client.delete("/api/trash/empty")
+                _check_write_response(resp, "empty trash", allowed=(200, 204))
+                body = resp.json() if resp.content else {}
+            return format_json(
+                {"emptied": True, "result": body if isinstance(body, dict) else {}},
+                max_chars=max_chars,
+            )
+        except Exception as exc:
+            return f"Error emptying OxiCloud trash: {sanitize_error(exc, (password,))}"
 
     return True

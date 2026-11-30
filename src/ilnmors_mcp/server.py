@@ -41,7 +41,7 @@ from .context import (
     set_current_user,
 )
 from .limits import format_json, normalize_tool_output, sanitize_error
-from . import health, file_transfer
+from . import health, file_transfer, transfers
 from .usage import RoutingError, instructions as usage_instructions
 from .crypto import MIN_SECRET_KEY_BYTES, KeyRing
 from .oidc import OidcClient
@@ -56,6 +56,7 @@ from .services import (
     outline,
     oxicloud,
     prometheus,
+    readur,
     sure,
     tandoor,
 )
@@ -352,6 +353,8 @@ def build_mcp_app(
         enabled["knowledge"].append("linkding")
     if immich.register(knowledge_mcp, cfg, transport=transport):
         enabled["knowledge"].append("immich")
+    if readur.register(knowledge_mcp, cfg, transport=transport):
+        enabled["knowledge"].append("readur")
 
     # /mcp/home
     if sure.register(home_mcp, cfg, transport=transport):
@@ -418,6 +421,7 @@ def build_mcp_app(
         routes=[
             Route("/healthz", healthz, methods=["GET"]),
             *file_transfer.routes(cfg, transport),
+            *transfers.routes(cfg),
             Mount("/mcp/pim", app=pim_app),
             Mount("/mcp/knowledge", app=knowledge_app),
             Mount("/mcp/home", app=home_app),
@@ -443,6 +447,7 @@ def summarize_config(cfg: AppConfig) -> dict[str, Any]:
         "bookstack": ("token_id", "token_secret"),
         "linkding": ("token",),
         "immich": ("api_key",),
+        "readur": ("api_key",),
         "sure": ("token",),
         "tandoor": ("token",),
         "mastodon": ("token",),
@@ -461,6 +466,7 @@ def summarize_config(cfg: AppConfig) -> dict[str, Any]:
                 ("bookstack", bookstack),
                 ("linkding", linkding),
                 ("immich", immich),
+                ("readur", readur),
             )
             if mod.is_enabled(cfg)
         ],

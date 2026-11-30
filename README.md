@@ -4,10 +4,10 @@ Unified, read/write homelab MCP (Model Context Protocol, Streamable HTTP) gatewa
 
 ## Goals & Scope
 
-- **One lightweight gateway for 12 homelab services**: runs as a single rootless Python process with **two physically isolated HTTP listeners**:
+- **One lightweight gateway for 13 homelab services**: runs as a single rootless Python process with **two physically isolated HTTP listeners**:
   - **Internal MCP port (`8090`)**: serves `/mcp/*` and detailed `/healthz` to authorized agents and Open WebUI inside the VM (`host.containers.internal:8090`). Never proxied to the public internet.
   - **Public Web UI port (`8091`)**: serves `/`, `/auth/*`, `/api/*`, `/static/*`, and minimal `/healthz` behind reverse proxy/Caddy (`https://mcp.example.com`). Mounts zero `/mcp/*` routes.
-- **Self-service per-user ACL preservation**: every authenticated app (10/12) requires the requesting user's own API key/token (or OxiCloud DAV App Password). Users add, rotate, test, and delete their own keys directly in the web UI—never handing personal keys to an admin or editing Ansible secrets.
+- **Self-service per-user ACL preservation**: every authenticated app (11/13) requires the requesting user's own API key/token (or OxiCloud DAV App Password). Users add, rotate, test, and delete their own keys directly in the web UI—never handing personal keys to an admin or editing Ansible secrets.
 - **Zero cross-user fallback**: admin↔user and user↔user isolation is strictly enforced on every request. Only internal keyless observability backends (`prometheus`, `loki` on admin-only `/mcp/ops`) have no per-user API key.
 - **Single `secret_key` convention**: one 32+ byte `secret_key` derives independent subkeys via **HKDF-SHA256** (domain-separated `info`):
   1. `credentials` subkey → encrypts per-user API keys at rest in PostgreSQL using **AES-256-GCM** (random 96-bit nonce per write, AAD bound to `v1:<user_email>:<service>`)
@@ -29,7 +29,7 @@ Unified, read/write homelab MCP (Model Context Protocol, Streamable HTTP) gatewa
                                             │
                             (requesting user's decrypted per-app API key)
                                             ▼
-                                   Homelab Services (12)
+                                   Homelab Services (13)
 ```
 
 ### Route & Security Boundaries
@@ -70,16 +70,20 @@ Kaneo is the TODO/Kanban service in **PIM**. Select the PIM connection in the cl
 
 See [the registered tool catalog](docs/tools.md) for every tool, its behavior, arguments and read/write classification. The development tree extends discovery, pagination and supported mutations across the existing services; it is not complete coverage of every upstream endpoint.
 
+Maintaining or extending the gateway yourself: see the [developer guide](docs/developer-guide.md).
+
 ### File upload and download
 
-OxiCloud supports binary create/update as well as text writes. For practical file transfers, use the authenticated raw-byte endpoint `/mcp/pim/files/<path>` instead of putting a file's base64 into model messages. The `oxicloud_file_transfer_info` tool describes it. It uses the same identity, PIM domain and read/write scopes as MCP; creates never overwrite and replacements require a current ETag. Uploads spool privately outside the workspace, with a configurable 512 MiB default limit; downloads stream and support byte ranges.
+OxiCloud supports binary create/update as well as text writes. For practical file transfers, use the authenticated raw-byte endpoint `/mcp/pim/files/<path>` instead of putting a file's base64 into model messages. The `oxicloud_file_transfer_info_get` tool describes it. It uses the same identity, PIM domain and read/write scopes as MCP; creates never overwrite and replacements require a current ETag. Uploads spool privately outside the workspace, with a configurable 512 MiB default limit; downloads stream and support byte ranges.
+
+Other services (Outline, BookStack, Linkding, Immich, Readur, Sure, Tandoor, Mastodon, Forgejo) register their own raw-byte transfer kinds; discover them with `<service>_<resource>_transfer_info_get` and see the "Transfer kinds" table in [the tool catalog](docs/tools.md).
 
 The companion [Open WebUI toolkit](examples/openwebui_file_transfer.py) transfers authorized chat attachments directly and returns downloaded files as Open WebUI attachments. The `ilnmors-mcp-file` command provides local-file transfers for agent/CLI clients. See [file-transfer setup and limitations](docs/file-transfer.md). These adapters are necessary because a generic MCP tool call does not automatically transport a client's local file or Open WebUI attachment.
 
 | Endpoint | Services | Boundary |
 | --- | --- | --- |
 | `/mcp/pim` | OxiCloud, Kaneo | User credentials + key scopes |
-| `/mcp/knowledge` | Outline, BookStack, Linkding, Immich | User credentials + key scopes |
+| `/mcp/knowledge` | Outline, BookStack, Linkding, Immich, Readur | User credentials + key scopes |
 | `/mcp/home` | Sure, Tandoor, Mastodon | User credentials + key scopes |
 | `/mcp/ops` | Forgejo, Prometheus, Loki | Admin + key scopes |
 
@@ -95,10 +99,10 @@ The public listener still has no MCP routes. An external OAuth MCP connection is
 
 ## Safety & Context Guards
 
-- **Zero cross-user fallback**: all 10 authenticated services resolve strictly for the requesting user; unmapped users are rejected.
+- **Zero cross-user fallback**: all 11 authenticated services resolve strictly for the requesting user; unmapped users are rejected.
 - **Authenticated encryption (AES-256-GCM)**: each DB row uses a random 96-bit nonce and AAD bound to `v1:<user_email>:<service>` so ciphertext cannot be swapped across users or services.
 - **Bounded JSON output**: responses stay valid JSON (`server.default_max_chars`, default `6000`). Large descriptions are shortened before IDs; oversized pages return an explicit error requesting the same page with a smaller limit rather than silently skipping rows.
-- **WebDAV streaming & text guard**: `oxicloud_files_read_text` refuses binary files and streams with a strict `webdav_max_bytes` cap (default `524288` bytes / 512 KiB).
+- **WebDAV streaming & text guard**: `oxicloud_file_text_read` refuses binary files and streams with a strict `webdav_max_bytes` cap (default `524288` bytes / 512 KiB).
 - **Permission enforcement**: writes require a write-scoped key and the backend credential's permissions. Loki excludes `openwebui` and `quartermaster` streams on every selector, including free LogQL queries. Sure REST mutations and the legacy MCP read mode use separate adapter paths. Prometheus TSDB mutations additionally require the backend `--web.enable-admin-api` flag.
 
 ## Quick Start (Local Testing)
@@ -123,7 +127,7 @@ Use `HealthCmd=ilnmors-mcp-healthcheck` in Quadlet. The quote-free installed com
 ## Container Build
 
 ```sh
-podman build -t ilnmors-mcp:0.3.0 -f Containerfile .
+podman build -t ilnmors-mcp:0.4.0 -f Containerfile .
 ```
 
 ## License

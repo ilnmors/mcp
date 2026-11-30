@@ -45,7 +45,7 @@ def register(mcp: Any, cfg: AppConfig, transport: httpx.AsyncBaseTransport | Non
             return f"Error querying Prometheus: {sanitize_error(exc)}"
 
     @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True))
-    async def prometheus_alerts(state: str = "", alertname: str = "") -> str:
+    async def prometheus_alerts_list(state: str = "", alertname: str = "") -> str:
         """List active firing or pending Prometheus alerts (admin-only)."""
         require_admin()
         if state not in ("", "firing", "pending"):
@@ -62,7 +62,7 @@ def register(mcp: Any, cfg: AppConfig, transport: httpx.AsyncBaseTransport | Non
             return f"Error reading Prometheus alerts: {sanitize_error(exc)}"
 
     @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True))
-    async def prometheus_targets_down() -> str:
+    async def prometheus_down_targets_list() -> str:
         """List scrape targets whose health is not 'up' in Prometheus (admin-only)."""
         require_admin()
         try:
@@ -106,7 +106,7 @@ def register(mcp: Any, cfg: AppConfig, transport: httpx.AsyncBaseTransport | Non
         return number
 
     @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True))
-    async def prometheus_query_range(promql: str, start: str, end: str, step_seconds: float = 60, limit: int = 20) -> str:
+    async def prometheus_range_query(promql: str, start: str, end: str, step_seconds: float = 60, limit: int = 20) -> str:
         """Evaluate PromQL over an explicit interval (Unix seconds or timezone-qualified RFC3339); at most 1000 points per series."""
         require_admin()
         try:
@@ -136,7 +136,7 @@ def register(mcp: Any, cfg: AppConfig, transport: httpx.AsyncBaseTransport | Non
         return await _read(path, params)
 
     @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True))
-    async def prometheus_labels(selectors: list[str] | None = None, start: str = "", end: str = "", limit: int = 100) -> str:
+    async def prometheus_labels_list(selectors: list[str] | None = None, start: str = "", end: str = "", limit: int = 100) -> str:
         """Discover metric label names, optionally restricted to selectors and a time range."""
         require_admin()
         try:
@@ -145,7 +145,7 @@ def register(mcp: Any, cfg: AppConfig, transport: httpx.AsyncBaseTransport | Non
             return f"Error reading Prometheus labels: {sanitize_error(exc)}"
 
     @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True))
-    async def prometheus_label_values(label: str, selectors: list[str] | None = None, start: str = "", end: str = "", limit: int = 100) -> str:
+    async def prometheus_label_values_list(label: str, selectors: list[str] | None = None, start: str = "", end: str = "", limit: int = 100) -> str:
         """Discover values for one conventional Prometheus label name (including __name__)."""
         require_admin()
         try:
@@ -156,7 +156,7 @@ def register(mcp: Any, cfg: AppConfig, transport: httpx.AsyncBaseTransport | Non
             return f"Error reading Prometheus label values: {sanitize_error(exc)}"
 
     @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True))
-    async def prometheus_series(selectors: list[str], start: str = "", end: str = "", limit: int = 100) -> str:
+    async def prometheus_series_list(selectors: list[str], start: str = "", end: str = "", limit: int = 100) -> str:
         """List matching time-series label sets; requires at least one selector."""
         require_admin()
         try:

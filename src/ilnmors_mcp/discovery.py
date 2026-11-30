@@ -15,7 +15,7 @@ _SERVICE_HINTS = {
     "oxicloud": "calendars, contacts and files",
     "kaneo": "TODO/Kanban workspaces, projects, columns and tasks",
     "outline": "wiki documents", "bookstack": "books, chapters and pages",
-    "linkding": "bookmarks", "immich": "photos and albums",
+    "linkding": "bookmarks", "immich": "photos and albums", "readur": "OCR documents, search and labels",
     "sure": "personal finance", "tandoor": "recipes, meals and shopping",
     "mastodon": "social posts", "forgejo": "Git repositories and issues",
     "prometheus": "metrics", "loki": "logs",

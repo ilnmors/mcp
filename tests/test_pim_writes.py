@@ -403,8 +403,8 @@ def test_new_write_tools_have_explicit_mutation_annotations() -> None:
         "oxicloud_contact_create": (False, False),
         "oxicloud_contact_update": (True, True),
         "oxicloud_contact_delete": (True, True),
-        "oxicloud_file_create_text": (False, False),
-        "oxicloud_file_update_text": (True, True),
+        "oxicloud_file_text_create": (False, False),
+        "oxicloud_file_text_update": (True, True),
         "oxicloud_file_delete": (True, True),
         "kaneo_project_create": (False, False),
         "kaneo_project_update": (True, True),
@@ -413,7 +413,7 @@ def test_new_write_tools_have_explicit_mutation_annotations() -> None:
         "kaneo_task_update": (True, True),
         "kaneo_task_move": (True, True),
         "kaneo_task_assign": (True, True),
-        "kaneo_task_set_due_date": (True, True),
+        "kaneo_task_due_date_set": (True, True),
         "kaneo_task_delete": (True, True),
     }
     for name, (destructive, idempotent) in expected.items():
@@ -424,14 +424,14 @@ def test_new_write_tools_have_explicit_mutation_annotations() -> None:
         assert annotations.get("idempotentHint") is idempotent, name
 
     for name in (
-        "oxicloud_calendar_list",
-        "oxicloud_calendar_collections",
+        "oxicloud_events_list",
+        "oxicloud_calendars_list",
         "oxicloud_events_find",
         "oxicloud_event_get",
         "oxicloud_addressbooks_list",
         "oxicloud_contacts_find",
         "oxicloud_contact_get",
-        "oxicloud_files_stat",
+        "oxicloud_file_stat_get",
         "kaneo_workspaces_list",
         "kaneo_projects_list",
         "kaneo_tasks_list",
@@ -601,7 +601,7 @@ def test_oxicloud_contact_and_file_writes_preserve_raw_and_handle_204() -> None:
         file_created = _json(
             _call(
                 client,
-                "oxicloud_file_create_text",
+                "oxicloud_file_text_create",
                 {"path": "notes/new.md", "content": "# New note\n"},
             )
         )
@@ -614,7 +614,7 @@ def test_oxicloud_contact_and_file_writes_preserve_raw_and_handle_204() -> None:
         file_updated = _json(
             _call(
                 client,
-                "oxicloud_file_update_text",
+                "oxicloud_file_text_update",
                 {"path": "/notes/todo.md", "content": "- done\n", "etag": '"todo-v1"'},
             )
         )
@@ -632,11 +632,11 @@ def test_oxicloud_contact_and_file_writes_preserve_raw_and_handle_204() -> None:
         assert req.url.path == "/webdav/notes/todo.md"
         assert req.headers["if-match"] == '"todo-v2"'
 
-        stat = _json(_call(client, "oxicloud_files_stat", {"path": "notes/todo.md"}))
+        stat = _json(_call(client, "oxicloud_file_stat_get", {"path": "notes/todo.md"}))
         assert stat["etag"] == '"todo-v1"'
         assert stat["size"] == 21
 
-        read = _call(client, "oxicloud_files_read_text", {"path": "notes/todo.md"})
+        read = _call(client, "oxicloud_file_text_read", {"path": "notes/todo.md"})
         assert "Ship ilnmors-mcp" in read
 
 
@@ -691,49 +691,49 @@ def test_oxicloud_rejects_unsafe_paths_and_content_without_upstream_writes() -> 
 
         crlf = _call(
             client,
-            "oxicloud_file_create_text",
+            "oxicloud_file_text_create",
             {"path": "notes/bad\r\nX-Injected: yes.md", "content": "x"},
         )
         assert "control" in crlf.lower() or "forbidden" in crlf.lower()
 
         encoded_crlf = _call(
             client,
-            "oxicloud_file_create_text",
+            "oxicloud_file_text_create",
             {"path": "notes/%0d%0aX.md", "content": "x"},
         )
         assert "forbidden" in encoded_crlf.lower()
 
         rel_traversal = _call(
             client,
-            "oxicloud_file_create_text",
+            "oxicloud_file_text_create",
             {"path": "notes/%2e%2e/secret.md", "content": "x"},
         )
         assert "traversal" in rel_traversal.lower()
 
         binary = _call(
             client,
-            "oxicloud_file_create_text",
+            "oxicloud_file_text_create",
             {"path": "notes/data.md", "content": "ok\x00bad"},
         )
         assert "binary" in binary.lower() or "control" in binary.lower()
 
         oversized = _call(
             client,
-            "oxicloud_file_create_text",
+            "oxicloud_file_text_create",
             {"path": "notes/big.md", "content": "X" * 5000},
         )
         assert "exceeds" in oversized.lower()
 
         wrong_ext = _call(
             client,
-            "oxicloud_file_create_text",
+            "oxicloud_file_text_create",
             {"path": "photos/cat.png", "content": "not an image"},
         )
         assert "not an allowed text file extension" in wrong_ext
 
         empty = _call(
             client,
-            "oxicloud_file_update_text",
+            "oxicloud_file_text_update",
             {"path": "notes/todo.md", "content": ""},
         )
         assert "empty" in empty.lower()
@@ -745,11 +745,11 @@ def test_oxicloud_per_user_discovery_and_writes_use_each_users_dav_root() -> Non
     mock = MockPim()
     app = build_app(_make_cfg(), transport=httpx.MockTransport(mock))
     with TestClient(app) as client:
-        alice_collections = _json(_call(client, "oxicloud_calendar_collections", {}))
+        alice_collections = _json(_call(client, "oxicloud_calendars_list", {}))
         assert alice_collections["calendars"][0]["path"] == "/caldav/alice/personal/"
 
         bob_collections = _json(
-            _call(client, "oxicloud_calendar_collections", {}, email=BOB)
+            _call(client, "oxicloud_calendars_list", {}, email=BOB)
         )
         assert bob_collections["calendars"][0]["path"] == "/caldav/bob/personal/"
 
@@ -942,7 +942,7 @@ def test_kaneo_task_crud_and_dedicated_field_endpoints() -> None:
         due = _json(
             _call(
                 client,
-                "kaneo_task_set_due_date",
+                "kaneo_task_due_date_set",
                 {"task_id": "t1", "due_date": "2026-12-31T09:00:00Z"},
             )
         )
@@ -951,7 +951,7 @@ def test_kaneo_task_crud_and_dedicated_field_endpoints() -> None:
         assert req.url.path == "/api/task/due-date/t1"
         assert json.loads(req.content) == {"dueDate": "2026-12-31T09:00:00Z"}
 
-        cleared = _json(_call(client, "kaneo_task_set_due_date", {"task_id": "t1"}))
+        cleared = _json(_call(client, "kaneo_task_due_date_set", {"task_id": "t1"}))
         assert cleared["updated"] is True
         req = _write_requests(mock)[-1]
         assert json.loads(req.content) == {"dueDate": None}

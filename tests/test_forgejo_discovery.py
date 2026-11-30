@@ -54,14 +54,14 @@ def test_tree_and_workflow_run_and_job_status_contracts():
         assert path.endswith("/actions/runs")
         return httpx.Response(200, json={"workflow_runs": [{"id": 4, "status": "completed"}], "total_count": 1})
     with client_for(handler) as client:
-        tree = call(client, "forgejo_tree_list", owner="il", repo="mcp", sha="tree-sha", limit=1, recursive=True)
+        tree = call(client, "forgejo_tree_entries_list", owner="il", repo="mcp", sha="tree-sha", limit=1, recursive=True)
         assert tree["truncated"] is True and tree["next_page"] == 2
         assert tree["tree"][0]["sha"] == "full-blob-sha"
         runs = call(client, "forgejo_actions_runs_list", owner="il", repo="mcp")
         assert runs["workflow_runs"][0]["id"] == 4
         run = call(client, "forgejo_actions_run_get", owner="il", repo="mcp", run_id=4)
         assert run["conclusion"] == "success"
-        jobs = call(client, "forgejo_actions_run_jobs", owner="il", repo="mcp", run_id=4)
+        jobs = call(client, "forgejo_actions_run_jobs_list", owner="il", repo="mcp", run_id=4)
         assert jobs["jobs"][0]["status"] == "completed"
 
 

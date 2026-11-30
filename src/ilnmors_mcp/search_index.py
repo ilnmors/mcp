@@ -1,4 +1,4 @@
-"""Deterministic service/object/action vocabulary; existing tool IDs stay stable."""
+"""Deterministic service/object/action vocabulary for tool search."""
 import re
 
 from .usage import SERVICE_DOMAINS
@@ -22,9 +22,30 @@ _ALIASES = {
     "게시글": "status", "거래": "transaction", "계좌": "account", "프로젝트": "project",
     "작업": "task", "할일": "task", "레시피": "recipe", "식단": "mealplan", "장보기": "shopping",
     "문서": "document", "북마크": "bookmark", "저장소": "repo", "이슈": "issue",
+    # Stage-3 resources and actions (English plurals, Korean words).
+    "pulls": "pull", "pr": "pull", "prs": "pull", "풀리퀘스트": "pull", "풀리퀘": "pull", "병합": "merge", "머지": "merge",
+    "reviews": "review", "리뷰": "review", "승인": "approve", "labels": "label", "라벨": "label", "레이블": "label", "꼬리표": "label",
+    "milestones": "milestone", "마일스톤": "milestone", "releases": "release", "릴리스": "release", "릴리즈": "release",
+    "logs": "log", "로그": "log", "첨부": "attachment", "첨부파일": "attachment", "attachments": "attachment",
+    "이동": "move", "댓글": "comment", "코멘트": "comment", "답글": "reply", "공유": "share", "shares": "share",
+    "템플릿": "template", "templates": "template", "리비전": "revision", "revisions": "revision", "버전": "revision", "이력": "revision",
+    "책장": "shelf", "서가": "shelf", "shelves": "shelf", "bookshelf": "shelf", "미디어": "media", "알림": "notification",
+    "notifications": "notification", "팔로우": "follow", "언팔로우": "unfollow", "번들": "bundle", "bundles": "bundle",
+    "휴지통": "trash", "복원": "restore", "복구": "restore", "내보내기": "export", "exports": "export", "가져오기": "import",
+    "임포트": "import", "imports": "import", "이체": "transfer", "transfers": "transfer", "이미지": "image", "images": "image",
+    "썸네일": "thumbnail", "thumbnails": "thumbnail", "사진": "asset", "자산": "asset", "스냅샷": "asset", "원본": "original",
+    "인물": "person", "people": "person", "persons": "person", "링크": "link", "ocr": "ocr", "텍스트": "text",
+    "리더": "readur", "포제요": "forgejo", "이미치": "immich", "알림지우기": "notification", "만들기": "create", "만들다": "create", "붙이기": "assign", "떼기": "remove",
 }
 _STOP = {"tool", "tools", "도구", "기능", "전체", "모든", "지원", "and", "or", "the"}
 _VERBS = {"create", "update", "delete", "get", "list", "search", "edit"}
+
+
+_OXCLOUD_UPLOAD_TOOLS = frozenset({"oxicloud_file_bytes_create", "oxicloud_file_text_create",
+                                   "oxicloud_file_bytes_update", "oxicloud_file_text_update",
+                                   "oxicloud_file_transfer_info_get"})
+_OXCLOUD_DOWNLOAD_TOOLS = frozenset({"oxicloud_file_bytes_read", "oxicloud_file_text_read",
+                                     "oxicloud_file_transfer_info_get", "forgejo_file_get"})
 
 
 def _words(text):
@@ -35,28 +56,15 @@ def query_services(query):
     return _words(query) & SERVICE_DOMAINS.keys()
 
 
-def _canonical(name):
-    parts = name.split("_")
-    if len(parts) > 2 and parts[1] in _VERBS:
-        return "_".join([parts[0], *parts[2:], parts[1]])
-    return name
-
-
 def describe(tool):
     read = bool(tool.annotations and tool.annotations.readOnlyHint is True)
-    canonical = _canonical(tool.name)
-    return {"display_name": canonical.replace("_", " ") + (" [read]" if read else " [write]"),
-            "canonical_name": canonical, "aliases": [canonical] if canonical != tool.name else [],
+    return {"display_name": tool.name.replace("_", " ") + (" [read]" if read else " [write]"),
             "access": "read" if read else "write",
             "call_via": "mcp_health_check" if tool.name == "mcp_health_check" else "service_read" if read else "service_write"}
 
 
 def resolve_name(name, tools):
-    exact = next((t.name for t in tools if t.name == name), None)
-    if exact:
-        return exact
-    matches = [t.name for t in tools if _canonical(t.name) == name]
-    return matches[0] if len(matches) == 1 else None
+    return next((t.name for t in tools if t.name == name), None)
 
 
 def search(tools, query):
@@ -78,9 +86,11 @@ def search(tools, query):
             continue
         indexed = _words(tool.name + " " + (tool.description or ""))
         indexed.update(("read", "write") if len(requested_access) == 2 else (access,))
-        if tool.name.startswith("oxicloud_file_create_") or tool.name.startswith("oxicloud_file_update_") or tool.name == "oxicloud_file_transfer_info":
+        if tool.name in _OXCLOUD_UPLOAD_TOOLS:
             indexed.update(("upload", "file"))
-        if tool.name.startswith("oxicloud_files_read_") or tool.name in ("oxicloud_file_transfer_info", "forgejo_file_get"):
+        if tool.name == "forgejo_release_transfer_info_get":
+            indexed.update(("attachment", "upload", "file"))
+        if tool.name in _OXCLOUD_DOWNLOAD_TOOLS:
             indexed.update(("download", "file"))
         if terms <= indexed:
             matches.append(tool)

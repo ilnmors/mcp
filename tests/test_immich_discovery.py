@@ -44,8 +44,8 @@ def test_immich_search_pages_and_uses_each_users_key() -> None:
         return httpx.Response(200, json={"assets": {"items": [{"id": f"a{page}", "originalFileName": f"{page}.jpg"}], "total": 2, "nextPage": None if page == 2 else 2}})
 
     with TestClient(build_app(_config(), transport=httpx.MockTransport(handler))) as client:
-        first = json.loads(_call(client, "immich_search_smart", {"query": "mountain", "page": 1, "size": 1}))
-        second = json.loads(_call(client, "immich_search_smart", {"query": "mountain", "page": 2, "size": 1}, ALICE))
+        first = json.loads(_call(client, "immich_assets_search", {"query": "mountain", "page": 1, "size": 1}))
+        second = json.loads(_call(client, "immich_assets_search", {"query": "mountain", "page": 2, "size": 1}, ALICE))
     assert first["assets"][0]["id"] == "a1" and first["has_more"] is True
     assert second["assets"][0]["id"] == "a2" and second["has_more"] is False
     assert calls == [("il-key", {"query": "mountain", "page": 1, "size": 1}), ("alice-key", {"query": "mountain", "page": 2, "size": 1})]
@@ -59,8 +59,8 @@ def test_album_tag_assets_send_ids_and_empty_pages_are_valid() -> None:
         return httpx.Response(200, json={"assets": {"items": [], "total": 0, "nextCursor": None}})
 
     with TestClient(build_app(_config(), transport=httpx.MockTransport(handler))) as client:
-        album = json.loads(_call(client, "immich_album_assets", {"album_id": "alb", "size": 7}))
-        tag = json.loads(_call(client, "immich_tag_assets", {"tag_id": "tag"}))
+        album = json.loads(_call(client, "immich_album_assets_list", {"album_id": "alb", "size": 7}))
+        tag = json.loads(_call(client, "immich_tag_assets_list", {"tag_id": "tag"}))
     assert album["returned"] == 0 and album["total"] == 0 and album["has_more"] is False
     assert tag["returned"] == 0
     assert calls == [
@@ -81,10 +81,10 @@ def test_album_and_tag_asset_search_continue_with_v3_cursors() -> None:
         return httpx.Response(200, json={"assets": {"items": [{"id": asset_id}], "total": 2, "nextCursor": next_cursor}})
 
     with TestClient(build_app(_config(), transport=httpx.MockTransport(handler))) as client:
-        album_first = json.loads(_call(client, "immich_album_assets", {"album_id": "alb", "size": 1}))
-        album_next = json.loads(_call(client, "immich_album_assets", {"album_id": "alb", "size": 1, "cursor": album_first["next_cursor"]}))
-        tag_first = json.loads(_call(client, "immich_tag_assets", {"tag_id": "tag", "size": 1}))
-        tag_next = json.loads(_call(client, "immich_tag_assets", {"tag_id": "tag", "size": 1, "cursor": tag_first["next_cursor"]}))
+        album_first = json.loads(_call(client, "immich_album_assets_list", {"album_id": "alb", "size": 1}))
+        album_next = json.loads(_call(client, "immich_album_assets_list", {"album_id": "alb", "size": 1, "cursor": album_first["next_cursor"]}))
+        tag_first = json.loads(_call(client, "immich_tag_assets_list", {"tag_id": "tag", "size": 1}))
+        tag_next = json.loads(_call(client, "immich_tag_assets_list", {"tag_id": "tag", "size": 1, "cursor": tag_first["next_cursor"]}))
     assert album_first["assets"][0]["id"] == "a1" and album_first["has_more"] is True
     assert album_next["assets"][0]["id"] == "a2" and album_next["has_more"] is False
     assert tag_first["assets"][0]["id"] == "a1" and tag_next["assets"][0]["id"] == "a2"
@@ -101,7 +101,7 @@ def test_immich_bad_response_is_reported_without_claiming_empty() -> None:
         return httpx.Response(200, json={"assets": {"items": "not-a-list"}})
 
     with TestClient(build_app(_config(), transport=httpx.MockTransport(handler))) as client:
-        result = _call(client, "immich_search_smart", {"query": "x"})
+        result = _call(client, "immich_assets_search", {"query": "x"})
     assert "Error searching Immich" in result
     assert "unexpected Immich search response shape" in result
 
@@ -137,8 +137,8 @@ def test_immich_people_tags_and_timeline_discovery() -> None:
         assert people["has_more"] is True and people["next_page"] == 2
         assert "Ada" in _call(client, "immich_person_get", {"person_id": "p1"})
         assert "trip" in _call(client, "immich_tags_list", {})
-        assert "2024-01-01" in _call(client, "immich_timeline_buckets", {})
-        bucket = json.loads(_call(client, "immich_timeline_bucket", {"time_bucket": "2024-01-01"}))
+        assert "2024-01-01" in _call(client, "immich_timeline_buckets_list", {})
+        bucket = json.loads(_call(client, "immich_timeline_bucket_get", {"time_bucket": "2024-01-01"}))
         assert [asset["id"] for asset in bucket["assets"]] == ["a1", "a2"]
         assert bucket["assets"][1]["type"] == "VIDEO"
         assert bucket["assets"][0]["city"] == "Seoul"
@@ -172,10 +172,10 @@ def test_immich_tags_and_timeline_local_offset_pages() -> None:
     with TestClient(build_app(_config(), transport=httpx.MockTransport(handler))) as client:
         tags1 = json.loads(_call(client, "immich_tags_list", {"limit": 2, "offset": 0}))
         tags2 = json.loads(_call(client, "immich_tags_list", {"limit": 2, "offset": tags1["next_offset"]}))
-        buckets1 = json.loads(_call(client, "immich_timeline_buckets", {"limit": 2, "offset": 0}))
-        buckets2 = json.loads(_call(client, "immich_timeline_buckets", {"limit": 2, "offset": buckets1["next_offset"]}))
-        assets1 = json.loads(_call(client, "immich_timeline_bucket", {"time_bucket": "2024-01-01", "limit": 2, "offset": 0}))
-        assets2 = json.loads(_call(client, "immich_timeline_bucket", {"time_bucket": "2024-01-01", "limit": 2, "offset": assets1["next_offset"]}))
+        buckets1 = json.loads(_call(client, "immich_timeline_buckets_list", {"limit": 2, "offset": 0}))
+        buckets2 = json.loads(_call(client, "immich_timeline_buckets_list", {"limit": 2, "offset": buckets1["next_offset"]}))
+        assets1 = json.loads(_call(client, "immich_timeline_bucket_get", {"time_bucket": "2024-01-01", "limit": 2, "offset": 0}))
+        assets2 = json.loads(_call(client, "immich_timeline_bucket_get", {"time_bucket": "2024-01-01", "limit": 2, "offset": assets1["next_offset"]}))
 
     for first, second, key in (
         (tags1, tags2, "tags"),

@@ -34,11 +34,11 @@ def test_binary_create_download_update_roundtrip_and_small_result():
     first_bytes = b"\x00\xff\x80binary\x00"
     updated_bytes = b"\xff\x00updated\xfe"
     with TestClient(_app(handler)) as client:
-        created = _call(client, "oxicloud_file_create_bytes", {"path": "files/raw.bin", "content_base64": _encoded(first_bytes)})
-        downloaded = _call(client, "oxicloud_files_read_bytes", {"path": "files/raw.bin"})
+        created = _call(client, "oxicloud_file_bytes_create", {"path": "files/raw.bin", "content_base64": _encoded(first_bytes)})
+        downloaded = _call(client, "oxicloud_file_bytes_read", {"path": "files/raw.bin"})
         assert base64.b64decode(downloaded["content_base64"]) == first_bytes
-        updated = _call(client, "oxicloud_file_update_bytes", {"path": "files/raw.bin", "content_base64": _encoded(updated_bytes), "etag": created["etag"], "mime_type": "application/x-test"})
-        downloaded2 = _call(client, "oxicloud_files_read_bytes", {"path": "files/raw.bin"})
+        updated = _call(client, "oxicloud_file_bytes_update", {"path": "files/raw.bin", "content_base64": _encoded(updated_bytes), "etag": created["etag"], "mime_type": "application/x-test"})
+        downloaded2 = _call(client, "oxicloud_file_bytes_read", {"path": "files/raw.bin"})
     assert base64.b64decode(downloaded2["content_base64"]) == updated_bytes
     assert len(writes) == 2 and writes[1].headers["content-type"] == "application/x-test"
     for result, data, etag in ((created, first_bytes, '"v1"'), (updated, updated_bytes, '"v2"')):
@@ -62,7 +62,7 @@ def test_invalid_binary_input_is_rejected_before_upstream(overrides):
         requests.append(req)
         return httpx.Response(201)
     with TestClient(_app(handler, max_bytes=8)) as client:
-        result = _call(client, "oxicloud_file_create_bytes", {"path": "raw.bin", "content_base64": _encoded(b"\xff"), **overrides}, error=True)
+        result = _call(client, "oxicloud_file_bytes_create", {"path": "raw.bin", "content_base64": _encoded(b"\xff"), **overrides}, error=True)
     assert not requests and not result["ok"]
 
 
@@ -73,19 +73,19 @@ def test_update_requires_specific_strong_etag_before_upstream(etag):
         calls.append(req)
         return httpx.Response(204)
     with TestClient(_app(handler)) as client:
-        _call(client, "oxicloud_file_update_bytes", {"path": "raw.bin", "content_base64": "", "etag": etag}, error=True)
+        _call(client, "oxicloud_file_bytes_update", {"path": "raw.bin", "content_base64": "", "etag": etag}, error=True)
     assert calls == []
 
 
 @pytest.mark.parametrize("status", [409, 412, 307])
-@pytest.mark.parametrize("tool", ["oxicloud_file_create_bytes", "oxicloud_file_update_bytes"])
+@pytest.mark.parametrize("tool", ["oxicloud_file_bytes_create", "oxicloud_file_bytes_update"])
 def test_binary_conflict_precondition_and_redirect_remain_errors(status, tool):
     calls = []
     def handler(req):
         calls.append(req)
         return httpx.Response(status, headers={"Location": "http://other.test/leak"})
     args = {"path": "raw.bin", "content_base64": _encoded(b"\x00\xff")}
-    if tool.endswith("update_bytes"):
+    if tool.endswith("bytes_update"):
         args["etag"] = '"previous"'
     with TestClient(_app(handler)) as client:
         result = _call(client, tool, args, error=True)
@@ -99,6 +99,6 @@ def test_binary_zero_length_and_exact_size_limit_are_accepted():
         return httpx.Response(201, headers={"ETag": '"empty-or-full"'})
     with TestClient(_app(handler, max_bytes=8)) as client:
         for data in (b"", b"x" * 8):
-            result = _call(client, "oxicloud_file_create_bytes", {"path": "raw.bin", "content_base64": _encoded(data)})
+            result = _call(client, "oxicloud_file_bytes_create", {"path": "raw.bin", "content_base64": _encoded(data)})
             assert result["bytes"] == len(data)
     assert lengths == [0, 8]
