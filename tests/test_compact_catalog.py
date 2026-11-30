@@ -74,7 +74,7 @@ def test_compact_initial_schema_budget_and_full_mode_registry_remain_intact():
                 assert page["next_offset"] == offset + page["count"] > offset
                 offset = page["next_offset"]
             assert len(found) == len({tool["name"] for tool in found}) == len(expected)
-            assert {tool["name"]: tool for tool in found} == {tool["name"]: tool for tool in expected}
+            assert {tool["name"]: {k: tool[k] for k in next(t for t in expected if t["name"] == tool["name"])} for tool in found} == {tool["name"]: tool for tool in expected}
         largest = max(full_tools["home"], key=lambda tool: len(json.dumps(tool)))
         assert largest["name"].startswith("tandoor_")
         schema = _body(_call(compact_client, "home", "tools_search", {"query": largest["name"], "limit": 1}))["tools"][0]

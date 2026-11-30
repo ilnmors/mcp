@@ -147,6 +147,24 @@ def normalize_tool_output(value: str, max_chars: int = 6000, arguments: dict[str
                 meta["filters_supplied"] = bool(arguments and any(arguments.get(k) not in (None, "", [], {}) for k in ("query", "search", "status", "tag", "category", "collection_id", "project_id", "host", "unit")))
         if isinstance(result.get("_mcp_meta"), dict) and result["_mcp_meta"].get("rows_omitted") and arguments:
             result["_mcp_meta"]["retry_same_page"] = True
+    if failed:
+        terminal = result.get("error") in {"upstream_unauthorized", "upstream_forbidden", "forbidden", "missing_credentials"}
+        result["terminal"] = terminal or result.get("terminal") is True
+        result.setdefault("next_action", {
+            "upstream_unauthorized": "Stop. Fix the service credential before retrying.",
+            "upstream_forbidden": "Stop. The service denied this operation; do not try other tools to bypass it.",
+            "forbidden": "Stop. This key lacks permission; do not retry or switch tools to bypass it.",
+            "missing_credentials": "Stop. Configure this user's service credential first.",
+            "not_found": "Refresh the resource list once and use an exact returned ID/path; if absent, stop and report not found.",
+            "conflict": "Inspect the existing resource and report the conflict; do not repeat the same write.",
+            "precondition_failed": "Refresh the resource and ETag; do not overwrite a concurrent change without user intent.",
+            "upstream_timeout": "Do not loop. Verify whether a write succeeded before any retry; otherwise report the timeout.",
+            "rate_limited": "Stop this loop and report rate limiting; retry only after backoff.",
+            "output_limit": "Retry the same page once with a smaller limit; preserve its cursor. If still too large, stop.",
+        }.get(str(result.get("error")), "Inspect the exact tool schema and correct invalid arguments once. Never repeat an unchanged failure; verify state before retrying an uncertain write. If still failing, stop and report the error."))
+        result.setdefault("repeat_unchanged", False)
+        if result["terminal"]:
+            result["next_action"] = "STOP TOOL USE for this task. Return a final answer explaining the credential/permission blocker. Do not search, retry, inspect files/chats or call health tools."
     rendered = format_json(result, max_chars)
     final = json.loads(rendered)
     return rendered, failed or (isinstance(final, dict) and final.get("ok") is False)

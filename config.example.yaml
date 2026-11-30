@@ -66,6 +66,8 @@ services:
   oxicloud:
     base_url: "http://host.containers.internal:8007"
     webdav_max_bytes: 524288
+    # Raw authenticated file transport, separate from model/base64 output limits.
+    transfer_max_bytes: 536870912
 
   kaneo:
     base_url: "http://host.containers.internal:8006"

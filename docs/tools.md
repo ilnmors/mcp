@@ -1,6 +1,5 @@
 # Tool catalog (0.3.0 development)
 
-Production compact mode initially exposes health/search/read/write routers only. This table describes the underlying capabilities discovered on demand; all schemas are not sent to the model at once.
 Generated from registered MCP tools/list schemas with all services configured. Registration does not mean live deployment or complete upstream API coverage. API-key scopes may hide tools. All ops tools require an administrator.
 
 ## /mcp/pim
@@ -22,12 +21,14 @@ Generated from registered MCP tools/list schemas with all services configured. R
 | `oxicloud_contacts_list` | read | List full CardDAV contacts with resource IDs, paths and ETags; filter by contact group (category). | `addressbook_path`, `group`, `category`, `query`, `limit`, `offset` |
 | `oxicloud_contact_groups` | read | List OxiCloud contact groups (categories) per address book with their group IDs. | `addressbook_path`, `limit`, `offset` |
 | `oxicloud_files_stat` | read | Get size, content type, modification time and ETag for a WebDAV file (read-only). | `path` (required) |
-| `oxicloud_event_create` | write | Create a CalDAV event with conditional creation (If-None-Match: *). Returns its path and ETag. | `calendar_path` (required), `summary` (required), `start` (required), `end`, `description`, `location`, `uid`, `resource_name` |
+| `oxicloud_event_create` | write | Create a CalDAV event with If-None-Match: * and return its UID-based path. resource_name selects the initial PUT URL; OxiCloud subsequently addresses the stored event by its body UID, so the returned path may differ. | `calendar_path` (required), `summary` (required), `start` (required), `end`, `description`, `location`, `uid`, `resource_name` |
 | `oxicloud_event_update` | write | Update event fields in place, preserving unmanaged iCalendar properties; sends If-Match when etag is given. | `resource_path` (required), `summary`, `start`, `end`, `description`, `location`, `etag` |
 | `oxicloud_event_delete` | write | Delete a CalDAV event, sending If-Match when an ETag is supplied. | `resource_path` (required), `etag` |
-| `oxicloud_contact_create` | write | Create a CardDAV contact with conditional creation (If-None-Match: *). Returns its path and ETag. | `addressbook_path` (required), `name` (required), `email`, `phone`, `org`, `note`, `uid`, `resource_name` |
+| `oxicloud_contact_create` | write | Create a CardDAV contact with If-None-Match: * and return its UID-based path. resource_name selects the initial PUT URL; OxiCloud subsequently addresses the stored contact by its body UID, so the returned path may differ. | `addressbook_path` (required), `name` (required), `email`, `phone`, `org`, `note`, `uid`, `resource_name` |
 | `oxicloud_contact_update` | write | Update contact fields in place, preserving unmanaged vCard properties; sends If-Match when etag is given. | `resource_path` (required), `name`, `email`, `phone`, `org`, `note`, `etag` |
 | `oxicloud_contact_delete` | write | Delete a CardDAV contact, sending If-Match when an ETag is supplied. | `resource_path` (required), `etag` |
+| `oxicloud_file_create_bytes` | write | Create a binary file from strict base64 with If-None-Match: *; never overwrite. Payload bytes must fit the configured webdav_max_bytes limit. mime_type is a plain type/subtype. | `path` (required), `content_base64` (required), `mime_type` |
+| `oxicloud_file_update_bytes` | write | Replace a binary file from strict base64 using a required strong quoted ETag. Sends If-Match, refusing a changed resource. Payload bytes must fit the configured webdav_max_bytes limit; mime_type is a plain type/subtype. | `path` (required), `content_base64` (required), `etag` (required), `mime_type` |
 | `oxicloud_file_create_text` | write | Create a UTF-8 text file under the WebDAV root with If-None-Match: * (never overwrites). | `path` (required), `content` (required) |
 | `oxicloud_file_update_text` | write | Replace a UTF-8 text file, sending If-Match when an ETag is supplied. | `path` (required), `content` (required), `etag` |
 | `oxicloud_file_delete` | write | Delete a WebDAV file, sending If-Match when an ETag is supplied. | `path` (required), `etag` |
@@ -41,6 +42,7 @@ Generated from registered MCP tools/list schemas with all services configured. R
 | `oxicloud_folder_delete` | write | Delete a WebDAV folder and its contents recursively (the drive root itself is protected). | `path` (required) |
 | `oxicloud_move` | write | Move or rename a WebDAV file/folder with MOVE; Destination stays on the configured origin and root. | `source_path` (required), `destination_path` (required), `overwrite` |
 | `oxicloud_copy` | write | Copy a WebDAV file/folder with COPY; Destination stays on the configured origin and root. | `source_path` (required), `destination_path` (required), `overwrite` |
+| `oxicloud_file_transfer_info` | read | Get authenticated raw upload/download endpoints for a file. Clients transfer bytes outside model context; never paste file base64 into a chat. Open WebUI attachments need the companion file-transfer toolkit. | `path` (required) |
 | `kaneo_workspaces_list` | read | List Kaneo workspaces visible to the logged-in user (bounded local page; no backend paging). | `offset`, `limit` |
 | `kaneo_projects_list` | read | List Kaneo projects visible to the logged-in user (bounded local page; no backend paging). | `workspace_id`, `offset`, `limit` |
 | `kaneo_board_columns` | read | Discover this project's real board columns and reserved planned/archived statuses before filtering tasks. | `project_id` (required) |

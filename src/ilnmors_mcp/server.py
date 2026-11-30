@@ -40,8 +40,9 @@ from .context import (
     reset_current_user,
     set_current_user,
 )
-from .limits import normalize_tool_output, sanitize_error
-from . import health
+from .limits import format_json, normalize_tool_output, sanitize_error
+from . import health, file_transfer
+from .usage import RoutingError, instructions as usage_instructions
 from .crypto import MIN_SECRET_KEY_BYTES, KeyRing
 from .oidc import OidcClient
 from .services import (
@@ -117,11 +118,25 @@ class ScopedFastMCP(FastMCP):
 
     async def call_tool(self, name: str, arguments: dict[str, Any]):
         if self.compact_catalog and name not in self.compact_names:
-            return self._dispatch_error(ToolError("Use tools_search, then service_read or service_write with the discovered tool_name and arguments."))
+            return self._dispatch_error(RoutingError("Native service names are not directly exposed in compact mode.",
+                "Call tools_search for this service, inspect the returned exact name/schema, then service_read or service_write. Do not repeat this direct call.", "compact_routing"))
         return await self._dispatch(name, arguments)
 
     def _dispatch_error(self, exc: Exception) -> CallToolResult:
         rendered, _ = normalize_tool_output("Error: " + sanitize_error(exc), self.result_max_chars)
+        routing = exc
+        # FastMCP wraps exceptions raised inside a tool in ToolError.
+        for _ in range(4):
+            if isinstance(routing, RoutingError):
+                break
+            cause = routing.__cause__ or routing.__context__
+            if cause is None or cause is routing:
+                break
+            routing = cause
+        if isinstance(routing, RoutingError):
+            body = json.loads(rendered)
+            body.update(error=routing.code, next_action=routing.next_action, repeat_unchanged=False)
+            rendered = format_json(body, self.result_max_chars)
         return CallToolResult(content=[TextContent(type="text", text=rendered)], isError=True)
 
     @staticmethod
@@ -287,6 +302,7 @@ def _new_domain_mcp(name: str, max_chars: int = 6000, compact_catalog: bool = Fa
     # never exposed directly to browsers; disable localhost-only Host header restriction.
     instance = ScopedFastMCP(
         name,
+        instructions=usage_instructions(name.rsplit("-", 1)[-1], compact_catalog),
         stateless_http=True,
         json_response=True,
         streamable_http_path="/",
@@ -323,6 +339,7 @@ def build_mcp_app(
     # /mcp/pim
     if oxicloud.register(pim_mcp, cfg, transport=transport):
         enabled["pim"].append("oxicloud")
+        file_transfer.register(pim_mcp, cfg)
     if kaneo.register(pim_mcp, cfg, transport=transport):
         enabled["pim"].append("kaneo")
 
@@ -400,6 +417,7 @@ def build_mcp_app(
     app = Starlette(
         routes=[
             Route("/healthz", healthz, methods=["GET"]),
+            *file_transfer.routes(cfg, transport),
             Mount("/mcp/pim", app=pim_app),
             Mount("/mcp/knowledge", app=knowledge_app),
             Mount("/mcp/home", app=home_app),

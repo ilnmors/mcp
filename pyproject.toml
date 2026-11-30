@@ -29,6 +29,7 @@ dev = [
 [project.scripts]
 ilnmors-mcp = "ilnmors_mcp.server:main"
 ilnmors-mcp-healthcheck = "ilnmors_mcp.healthcheck:main"
+ilnmors-mcp-file = "ilnmors_mcp.file_client:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import base64
+import binascii
+import hashlib
 import json
 import posixpath
 import re
@@ -2338,6 +2340,61 @@ def register(mcp: Any, cfg: AppConfig, transport: httpx.AsyncBaseTransport | Non
             )
         except Exception as exc:
             return f"Error deleting OxiCloud contact: {sanitize_error(exc, (password,))}"
+
+    async def _write_binary_file(path: str, content_base64: str, mime_type: str, etag: str | None) -> str:
+        username, password = await _get_user_auth(cfg)
+        try:
+            rel = _strict_rel_path(path)
+            encoded_limit = 4 * ((max_bytes + 2) // 3)
+            if len(content_base64) > encoded_limit:
+                raise ValueError(f"content_base64 exceeds the {encoded_limit}-character encoded input limit.")
+            try:
+                data = base64.b64decode(content_base64, validate=True)
+            except (ValueError, binascii.Error) as exc:
+                raise ValueError("content_base64 must be strict standard base64 without whitespace.") from exc
+            if base64.b64encode(data).decode("ascii") != content_base64:
+                raise ValueError("content_base64 must use canonical base64 padding.")
+            if len(data) > max_bytes:
+                raise ValueError(f"binary content exceeds the {max_bytes}-byte limit.")
+            # A media type only, with no parameters or control characters, is
+            # sufficient for binary uploads and cannot inject another header.
+            if len(mime_type) > 255 or not re.fullmatch(r"[A-Za-z0-9!#$&^_.+-]+/[A-Za-z0-9!#$&^_.+-]+", mime_type):
+                raise ValueError("mime_type must be a plain ASCII type/subtype without parameters or control characters.")
+            headers = {"Content-Type": mime_type}
+            if etag is None:
+                headers["If-None-Match"] = "*"
+            else:
+                match = _etag_value(etag)
+                if not match or match == "*" or not re.fullmatch(r'"[\x21\x23-\x7e]*"', match):
+                    raise ValueError("etag must be a specific strong quoted ETag from a previous read.")
+                headers["If-Match"] = match
+            target = f"{webdav_root}/{quote(rel, safe='/')}"
+            async with _dav_client(username, password) as client:
+                resp = await client.request("PUT", target, content=data, headers=headers)
+                _check_write_response(resp, "write binary file")
+                new_etag = _etag_value(resp.headers.get("etag", ""))
+            return format_json({"path": "/" + rel, "etag": new_etag or None,
+                                "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}, max_chars=max_chars)
+        except Exception as exc:
+            return f"Error writing OxiCloud binary file: {sanitize_error(exc, (password,))}"
+
+    @mcp.tool(annotations=_write_annotations(destructive=False, idempotent=False))
+    async def oxicloud_file_create_bytes(path: str, content_base64: str, mime_type: str = "application/octet-stream") -> str:
+        """Create a binary file from strict base64 with If-None-Match: *; never overwrite.
+
+        Payload bytes must fit the configured webdav_max_bytes limit. mime_type
+        is a plain type/subtype.
+        """
+        return await _write_binary_file(path, content_base64, mime_type, None)
+
+    @mcp.tool(annotations=_write_annotations(destructive=True, idempotent=True))
+    async def oxicloud_file_update_bytes(path: str, content_base64: str, etag: str, mime_type: str = "application/octet-stream") -> str:
+        """Replace a binary file from strict base64 using a required strong quoted ETag.
+
+        Sends If-Match, refusing a changed resource. Payload bytes must fit the
+        configured webdav_max_bytes limit; mime_type is a plain type/subtype.
+        """
+        return await _write_binary_file(path, content_base64, mime_type, etag)
 
     @mcp.tool(annotations=_write_annotations(destructive=False, idempotent=False))
     async def oxicloud_file_create_text(path: str, content: str) -> str:

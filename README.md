@@ -60,13 +60,21 @@ Unified, read/write homelab MCP (Model Context Protocol, Streamable HTTP) gatewa
 
 ## Tool Catalog
 
+Every MCP initialize response includes domain-specific model instructions: service meanings, discovery/schema/router workflow, client prefixes and deferred discovery, pagination, file-transfer entry points and bounded error recovery. Open WebUI forwards these instructions to the selected conversation's system context. They are generated from `src/ilnmors_mcp/usage.py`; repository documents do not have to be loaded by the model. Initial tool descriptions repeat the essential steps for clients that ignore initialization instructions. Search/error results include `next_action`; failures declare `repeat_unchanged=false`, and credential/permission errors set `terminal=true` to tell the model to stop tool use and answer the user. These are model guidance, not a server-wide retry lock across independent conversations. See [agent usage](docs/agent-usage.md).
+
 Production Quadlet sets `ILNMORS_MCP_COMPACT_TOOLS=1`: each domain initially advertises only `mcp_health_check`, `tools_search`, `service_read`, and `service_write`. Search retrieves exact native schemas on demand; the routers enforce the actual target's read/write classification and caller scopes. Native direct calls are refused in compact mode. Omitting the flag retains the full development catalog. Do not send every native schema to a 32K model at once.
 
-Discovery defaults to names/descriptions for broad queries and includes the argument schema for a single match. Use `offset`/`next_offset` to continue a catalog page, or request `include_schema=true` explicitly. This avoids accumulating full schemas during service-wide checks.
+Discovery supports service/resource/action terms, English/Korean aliases and singular/plural names. Use `access=write` to inspect writes; `service_counts` reports the complete scope-visible inventory independently of a filtered page. Results include clear display names, stable canonical aliases and the correct router. Broad pages default to10complete records within the output budget. Discovery defaults to names/descriptions for broad queries and includes the argument schema for a single match. Use `offset`/`next_offset` to continue a catalog page, or request `include_schema=true` explicitly. This avoids accumulating full schemas during service-wide checks.
 
 Kaneo is the TODO/Kanban service in **PIM**. Select the PIM connection in the client, search `kaneo`, then search an exact returned name (for example `kaneo_workspaces_list`) to obtain its schema. Invoke that name through `service_read` or `service_write`. `kanoe` and `카네오` are accepted discovery aliases. A file-display tool cannot invoke MCP tools. If the client sends only its built-in tools, reconnect/select PIM; server descriptions cannot add a connection missing from the client's request. Clients using deferred tool loading must expose their own discovery/call mechanism to the model.
 
 See [the registered tool catalog](docs/tools.md) for every tool, its behavior, arguments and read/write classification. The development tree extends discovery, pagination and supported mutations across the existing services; it is not complete coverage of every upstream endpoint.
+
+### File upload and download
+
+OxiCloud supports binary create/update as well as text writes. For practical file transfers, use the authenticated raw-byte endpoint `/mcp/pim/files/<path>` instead of putting a file's base64 into model messages. The `oxicloud_file_transfer_info` tool describes it. It uses the same identity, PIM domain and read/write scopes as MCP; creates never overwrite and replacements require a current ETag. Uploads spool privately outside the workspace, with a configurable 512 MiB default limit; downloads stream and support byte ranges.
+
+The companion [Open WebUI toolkit](examples/openwebui_file_transfer.py) transfers authorized chat attachments directly and returns downloaded files as Open WebUI attachments. The `ilnmors-mcp-file` command provides local-file transfers for agent/CLI clients. See [file-transfer setup and limitations](docs/file-transfer.md). These adapters are necessary because a generic MCP tool call does not automatically transport a client's local file or Open WebUI attachment.
 
 | Endpoint | Services | Boundary |
 | --- | --- | --- |
