@@ -15,8 +15,8 @@ from ilnmors_mcp.server import build_app
 TOKEN = "discovery-test-token"
 HEADERS = {
     "Authorization": f"Bearer {TOKEN}",
-    "X-OpenWebUI-User-Email": "reader@example.internal",
-    "X-OpenWebUI-User-Role": "user",
+    "X-Client-User-Email": "reader@example.internal",
+    "X-Client-User-Role": "user",
 }
 
 

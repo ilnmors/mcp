@@ -65,7 +65,7 @@ def test_no_backend_for_missing_auth_scope_identity_and_invalid_body():
         assert client.get("/mcp/pim/files/a").status_code == 401
         assert client.put("/mcp/pim/files/a", headers=keys["reader"], content=b"a").status_code == 403
         assert client.get("/mcp/pim/files/a", headers=keys["wrong_domain"]).status_code == 403
-        assert client.get("/mcp/pim/files/a", headers={**keys["other_user"], "X-OpenWebUI-User-Email": "alice@test"}).status_code == 403
+        assert client.get("/mcp/pim/files/a", headers={**keys["other_user"], "X-Client-User-Email": "alice@test"}).status_code == 403
         assert client.put("/mcp/pim/files/a", headers=keys["writer"], content=b"a").status_code == 428
         for etag in ("*", 'W/"v1"', "unquoted"):
             assert client.put("/mcp/pim/files/a", headers={**keys["writer"], "If-Match": etag}, content=b"a").status_code == 428

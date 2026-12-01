@@ -20,8 +20,8 @@ OPS = "/mcp/ops"
 def _headers(email: str, role: str = "admin") -> dict[str, str]:
     return {
         "Authorization": "Bearer write-token",
-        "X-OpenWebUI-User-Email": email,
-        "X-OpenWebUI-User-Role": role,
+        "X-Client-User-Email": email,
+        "X-Client-User-Role": role,
         "Accept": "application/json, text/event-stream",
         "Content-Type": "application/json",
     }

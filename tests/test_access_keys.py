@@ -15,6 +15,9 @@ import jwt
 import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 from mcp.types import ToolAnnotations
+from starlette.applications import Starlette
+from starlette.responses import JSONResponse
+from starlette.routing import Route
 from starlette.testclient import TestClient
 
 from ilnmors_mcp.access_keys import (
@@ -30,10 +33,10 @@ from ilnmors_mcp.access_keys import (
     validate_issue_request,
 )
 from ilnmors_mcp.config import AppConfig, OidcConfig, ServerConfig
-from ilnmors_mcp.context import RequestUser, reset_current_user, set_current_user
+from ilnmors_mcp.context import RequestUser, get_current_user, reset_current_user, set_current_user
 from ilnmors_mcp.crypto import KeyRing
 from ilnmors_mcp.oidc import OidcClient
-from ilnmors_mcp.server import ScopedFastMCP, build_mcp_app
+from ilnmors_mcp.server import AuthAndUserContextMiddleware, ScopedFastMCP, build_mcp_app
 from ilnmors_mcp.store import MemoryCredentialStore
 from ilnmors_mcp.ui import build_ui_app
 
@@ -344,10 +347,10 @@ async def test_personal_key_identity_domain_scope_and_header_impersonation() -> 
             # Forged forwarded headers MUST NOT change identity or role.
             forged = {
                 **key_headers,
-                "X-OpenWebUI-User-Email": "bob@example.internal",
-                "X-OpenWebUI-User-Name": "Bob",
-                "X-OpenWebUI-User-Role": "admin",
-                "X-OpenWebUI-User-Id": "bob-1",
+                "X-Client-User-Email": "bob@example.internal",
+                "X-Client-User-Name": "Bob",
+                "X-Client-User-Role": "admin",
+                "X-Client-User-Id": "bob-1",
             }
             res = await _mcp_jsonrpc(
                 client, "/mcp/knowledge", "tools/call",
@@ -470,7 +473,7 @@ async def test_bridge_key_requires_forwarded_email_and_uses_headers() -> None:
 
             res = await _mcp_jsonrpc(
                 client, "/mcp/knowledge", "tools/list",
-                headers={**headers, "X-OpenWebUI-User-Name": "Name Only"},
+                headers={**headers, "X-Client-User-Name": "Name Only"},
             )
             assert res.status_code == 401
 
@@ -480,8 +483,8 @@ async def test_bridge_key_requires_forwarded_email_and_uses_headers() -> None:
                 {"name": "outline_collections_list", "arguments": {}},
                 headers={
                     **headers,
-                    "X-OpenWebUI-User-Email": "bob@example.internal",
-                    "X-OpenWebUI-User-Role": "user",
+                    "X-Client-User-Email": "bob@example.internal",
+                    "X-Client-User-Role": "user",
                 },
             )
             assert res.status_code == 200
@@ -493,8 +496,8 @@ async def test_bridge_key_requires_forwarded_email_and_uses_headers() -> None:
                 {"name": "forgejo_repos_list", "arguments": {}},
                 headers={
                     **headers,
-                    "X-OpenWebUI-User-Email": "il@example.internal",
-                    "X-OpenWebUI-User-Role": "admin",
+                    "X-Client-User-Email": "il@example.internal",
+                    "X-Client-User-Role": "admin",
                 },
             )
             assert res.status_code == 200
@@ -502,7 +505,7 @@ async def test_bridge_key_requires_forwarded_email_and_uses_headers() -> None:
 
             res = await _mcp_jsonrpc(
                 client, "/mcp/ops", "tools/list",
-                headers={**headers, "X-OpenWebUI-User-Email": "bob@example.internal"},
+                headers={**headers, "X-Client-User-Email": "bob@example.internal"},
             )
             assert res.status_code == 403  # forwarded user role defaults to user
 
@@ -576,8 +579,8 @@ async def test_legacy_bridge_compat_and_fail_closed_rules() -> None:
     app = build_mcp_app(cfg, access_key_store=store, transport=httpx.MockTransport(recorder.handler))
     bridge_headers = {
         "Authorization": f"Bearer {legacy}",
-        "X-OpenWebUI-User-Email": "bob@example.internal",
-        "X-OpenWebUI-User-Role": "user",
+        "X-Client-User-Email": "bob@example.internal",
+        "X-Client-User-Role": "user",
     }
     async with app.router.lifespan_context(app):
         async with httpx.AsyncClient(
@@ -632,7 +635,7 @@ async def test_legacy_bridge_compat_and_fail_closed_rules() -> None:
             res = await _mcp_jsonrpc(
                 client, "/mcp/knowledge", "tools/call",
                 {"name": "outline_collections_list", "arguments": {}},
-                headers={"X-OpenWebUI-User-Email": "bob@example.internal"},
+                headers={"X-Client-User-Email": "bob@example.internal"},
             )
             assert res.status_code == 401
             res = await _mcp_jsonrpc(client, "/mcp/knowledge", "tools/list")
@@ -1066,3 +1069,54 @@ def test_import_existing_key_validation_and_stable_id() -> None:
     for bad in ("short", "ilak.abcdefgh.secretsecretsecret"):
         with pytest.raises(AccessKeyValidationError):
             import_existing_key(bad, name="x", owner="a@b")
+
+
+@pytest.mark.parametrize("kind", ["bridge", "personal", "development"])
+@pytest.mark.parametrize("identity_case", ["canonical", "old_only", "conflicting", "canonical_email_only"])
+async def test_client_identity_headers_have_no_openwebui_alias(kind, identity_case):
+    store = MemoryAccessKeyStore() if kind != "development" else None
+    presented = "development-token"
+    if store is not None:
+        presented, record = _issue_into(
+            store, owner="alice@example.internal", role="user", kind=kind,
+            domains=("knowledge",), scopes=("read",),
+        )
+        await store.create(record)
+
+    async def identity(request):
+        user = get_current_user()
+        return JSONResponse({"email": user.email, "role": user.role,
+                             "name": user.name, "id": user.user_id})
+
+    app = Starlette(routes=[Route("/identity", identity)])
+    app.add_middleware(AuthAndUserContextMiddleware,
+                       cfg=_make_cfg(auth_token="development-token", require_user_header=True),
+                       access_key_store=store)
+    canonical = {"X-Client-User-Email": " Bob@Example.Internal ",
+                 "X-Client-User-Role": " ADMIN ", "X-Client-User-Name": " Bob ",
+                 "X-Client-User-Id": " bob-1 "}
+    old = {"X-OpenWebUI-User-Email": "mallory@example.internal",
+           "X-OpenWebUI-User-Role": "admin", "X-OpenWebUI-User-Name": "Mallory",
+           "X-OpenWebUI-User-Id": "mallory-1"}
+    forwarded = {
+        "canonical": canonical,
+        "old_only": old,
+        "conflicting": {**old, **canonical},
+        "canonical_email_only": {**old, "X-Client-User-Email": canonical["X-Client-User-Email"]},
+    }[identity_case]
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://mcp.test") as client:
+        response = await client.get("/identity", headers={"Authorization": "Bearer " + presented, **forwarded})
+    if kind == "bridge" and identity_case == "old_only":
+        assert response.status_code == 401
+        assert "X-Client-User-Email" in response.json()["error"]
+        return
+    assert response.status_code == 200
+    if kind == "personal":
+        expected = {"email": "alice@example.internal", "role": "user", "name": None, "id": None}
+    elif identity_case == "old_only":
+        expected = {"email": None, "role": "user", "name": None, "id": None}
+    elif identity_case == "canonical_email_only":
+        expected = {"email": "bob@example.internal", "role": "user", "name": None, "id": None}
+    else:
+        expected = {"email": "bob@example.internal", "role": "admin", "name": "Bob", "id": "bob-1"}
+    assert response.json() == expected

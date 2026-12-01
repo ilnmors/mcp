@@ -122,7 +122,7 @@ def _credentials(key: str | None, email: str | None, role: str | None) -> dict[s
     headers = {"Authorization": f"Bearer {access_key}"}
     forwarded_email = email if email is not None else os.environ.get(_EMAIL_ENV)
     forwarded_role = role if role is not None else os.environ.get(_ROLE_ENV)
-    for name, value in (("X-OpenWebUI-User-Email", forwarded_email), ("X-OpenWebUI-User-Role", forwarded_role)):
+    for name, value in (("X-Client-User-Email", forwarded_email), ("X-Client-User-Role", forwarded_role)):
         if value is not None:
             if len(value) > 320 or any(ch in value for ch in "\r\n"):
                 raise TransferError("Invalid forwarded identity header.")

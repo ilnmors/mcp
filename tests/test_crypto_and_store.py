@@ -166,8 +166,8 @@ async def test_dynamic_store_runtime_add_rotate_delete_without_restart() -> None
     )
     app = build_mcp_app(cfg, store=store, transport=httpx.MockTransport(backend))
 
-    alice_hdr = {"Authorization": "Bearer gw-tok", "X-OpenWebUI-User-Email": "alice@test"}
-    bob_hdr = {"Authorization": "Bearer gw-tok", "X-OpenWebUI-User-Email": "bob@test"}
+    alice_hdr = {"Authorization": "Bearer gw-tok", "X-Client-User-Email": "alice@test"}
+    bob_hdr = {"Authorization": "Bearer gw-tok", "X-Client-User-Email": "bob@test"}
 
     async with app.router.lifespan_context(app):
         async with httpx.AsyncClient(

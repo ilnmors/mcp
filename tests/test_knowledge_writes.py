@@ -17,18 +17,18 @@ AUTH_TOKEN = "knowledge-writes-token"
 
 IL_HEADERS = {
     "Authorization": f"Bearer {AUTH_TOKEN}",
-    "X-OpenWebUI-User-Email": "il@example.internal",
-    "X-OpenWebUI-User-Role": "admin",
+    "X-Client-User-Email": "il@example.internal",
+    "X-Client-User-Role": "admin",
 }
 ALICE_HEADERS = {
     "Authorization": f"Bearer {AUTH_TOKEN}",
-    "X-OpenWebUI-User-Email": "alice@example.internal",
-    "X-OpenWebUI-User-Role": "user",
+    "X-Client-User-Email": "alice@example.internal",
+    "X-Client-User-Role": "user",
 }
 GUEST_HEADERS = {
     "Authorization": f"Bearer {AUTH_TOKEN}",
-    "X-OpenWebUI-User-Email": "guest@example.internal",
-    "X-OpenWebUI-User-Role": "user",
+    "X-Client-User-Email": "guest@example.internal",
+    "X-Client-User-Role": "user",
 }
 
 

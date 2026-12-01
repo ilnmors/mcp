@@ -17,9 +17,9 @@ from ilnmors_mcp.server import build_app
 from test_access_keys import _issue_into
 
 AUTH = "immich-extended-token"
-IL = {"Authorization": f"Bearer {AUTH}", "X-OpenWebUI-User-Email": "il@example.internal", "X-OpenWebUI-User-Role": "admin"}
-ALICE = {"Authorization": f"Bearer {AUTH}", "X-OpenWebUI-User-Email": "alice@example.internal", "X-OpenWebUI-User-Role": "user"}
-BOB = {"Authorization": f"Bearer {AUTH}", "X-OpenWebUI-User-Email": "bob@example.internal", "X-OpenWebUI-User-Role": "user"}
+IL = {"Authorization": f"Bearer {AUTH}", "X-Client-User-Email": "il@example.internal", "X-Client-User-Role": "admin"}
+ALICE = {"Authorization": f"Bearer {AUTH}", "X-Client-User-Email": "alice@example.internal", "X-Client-User-Role": "user"}
+BOB = {"Authorization": f"Bearer {AUTH}", "X-Client-User-Email": "bob@example.internal", "X-Client-User-Role": "user"}
 
 
 def _config() -> AppConfig:
@@ -265,7 +265,7 @@ def test_transfer_param_credential_and_upstream_errors() -> None:
                                      headers=writer, content=b"x")
         assert upstream_reject.status_code == 400 and upstream_reject.json()["error"] == "invalid_params"
         no_creds = client.get("/mcp/knowledge/transfer/immich/original", params={"asset_id": "a1"},
-                              headers={"Authorization": f"Bearer {AUTH}", "X-OpenWebUI-User-Email": "bob@example.internal"})
+                              headers={"Authorization": f"Bearer {AUTH}", "X-Client-User-Email": "bob@example.internal"})
         assert no_creds.status_code == 403 and no_creds.json()["error"] == "forbidden"
         not_found = client.get("/mcp/knowledge/transfer/immich/original", params={"asset_id": "a1"}, headers=IL)
         assert not_found.status_code == 404 and not_found.json() == {"ok": False, "error": "download_failed", "status": 404}

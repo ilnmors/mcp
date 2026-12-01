@@ -51,7 +51,7 @@ def routes(cfg: AppConfig, transport: httpx.AsyncBaseTransport | None = None) ->
 
     async def transfer(request: Request):
         user = get_current_user()
-        forwarded = (request.headers.get("x-openwebui-user-email") or "").strip().lower()
+        forwarded = (request.headers.get("x-client-user-email") or "").strip().lower()
         if user.auth_via == "api-key-personal" and forwarded and forwarded != user.email:
             # Refuse companion transfers into a different personal key owner's drive.
             return JSONResponse({"ok": False, "error": "identity_mismatch"}, status_code=403)

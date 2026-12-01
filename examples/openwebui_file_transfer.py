@@ -97,8 +97,8 @@ class Tools:
             raise _TransferError("Configure the administrator MCP bridge key or an accessible matching PIM bearer connection.")
         if any(ord(c) < 32 or ord(c) > 126 for c in user.email):
             raise _TransferError("The authenticated user email cannot be forwarded.")
-        return {"Authorization": "Bearer " + key, "X-OpenWebUI-User-Email": user.email,
-                "X-OpenWebUI-User-Role": user.role, "Accept-Encoding": "identity"}
+        return {"Authorization": "Bearer " + key, "X-Client-User-Email": user.email,
+                "X-Client-User-Role": user.role, "Accept-Encoding": "identity"}
 
     def _client(self):
         return httpx.AsyncClient(follow_redirects=False, timeout=self.valves.HTTP_TIMEOUT_SECONDS)

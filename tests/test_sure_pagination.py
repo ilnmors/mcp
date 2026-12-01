@@ -18,8 +18,8 @@ def _cfg(mode):
 
 
 def _call(client, name, args, user="alice", error=False):
-    response = client.post("/mcp/home/", headers={"Authorization": "Bearer test", "X-OpenWebUI-User-Email": f"{user}@example.internal",
-        "X-OpenWebUI-User-Role": "admin", "Accept": "application/json, text/event-stream"},
+    response = client.post("/mcp/home/", headers={"Authorization": "Bearer test", "X-Client-User-Email": f"{user}@example.internal",
+        "X-Client-User-Role": "admin", "Accept": "application/json, text/event-stream"},
         json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}})
     assert response.status_code == 200
     result = response.json()["result"]

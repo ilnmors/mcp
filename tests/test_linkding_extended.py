@@ -16,8 +16,8 @@ from ilnmors_mcp.server import build_app
 from test_access_keys import _issue_into
 
 AUTH = "linkding-extended-token"
-IL = {"Authorization": f"Bearer {AUTH}", "X-OpenWebUI-User-Email": "il@example.test", "X-OpenWebUI-User-Role": "user"}
-ALICE = {"Authorization": f"Bearer {AUTH}", "X-OpenWebUI-User-Email": "alice@example.test", "X-OpenWebUI-User-Role": "user"}
+IL = {"Authorization": f"Bearer {AUTH}", "X-Client-User-Email": "il@example.test", "X-Client-User-Role": "user"}
+ALICE = {"Authorization": f"Bearer {AUTH}", "X-Client-User-Email": "alice@example.test", "X-Client-User-Role": "user"}
 
 BUNDLE = {
     "id": 1, "name": "News", "search": "#news", "any_tags": "", "all_tags": "",
@@ -255,16 +255,16 @@ def test_transfer_param_permission_and_upstream_error_mapping() -> None:
         return httpx.Response(404)
 
     with TestClient(build_app(_config(), transport=httpx.MockTransport(handler))) as client:
-        writer = {"Authorization": f"Bearer {AUTH}", "X-OpenWebUI-User-Email": "il@example.test",
-                  "X-OpenWebUI-User-Role": "user", "Content-Type": "text/html"}
+        writer = {"Authorization": f"Bearer {AUTH}", "X-Client-User-Email": "il@example.test",
+                  "X-Client-User-Role": "user", "Content-Type": "text/html"}
         no_params = client.put("/mcp/knowledge/transfer/linkding/asset", headers=writer, content=b"x")
         assert no_params.status_code == 400 and no_params.json()["error"] == "invalid_params"
         bad_id = client.put("/mcp/knowledge/transfer/linkding/asset", params={"bookmark_id": "0"},
                             headers=writer, content=b"x")
         assert bad_id.status_code == 400 and bad_id.json()["error"] == "invalid_params"
         no_creds = client.put("/mcp/knowledge/transfer/linkding/asset", params={"bookmark_id": "9"},
-                              headers={"Authorization": f"Bearer {AUTH}", "X-OpenWebUI-User-Email": "alice@example.test",
-                                       "X-OpenWebUI-User-Role": "user"}, content=b"x")
+                              headers={"Authorization": f"Bearer {AUTH}", "X-Client-User-Email": "alice@example.test",
+                                       "X-Client-User-Role": "user"}, content=b"x")
         assert no_creds.status_code == 403 and no_creds.json()["error"] == "forbidden"
         upload_disabled = client.put("/mcp/knowledge/transfer/linkding/asset", params={"bookmark_id": "9"},
                                      headers=writer, content=b"x")
@@ -282,8 +282,8 @@ def test_transfer_param_permission_and_upstream_error_mapping() -> None:
         download_no_creds = client.get("/mcp/knowledge/transfer/linkding/asset",
                                        params={"bookmark_id": "9", "asset_id": "5"},
                                        headers={"Authorization": f"Bearer {AUTH}",
-                                                "X-OpenWebUI-User-Email": "alice@example.test",
-                                                "X-OpenWebUI-User-Role": "user"})
+                                                "X-Client-User-Email": "alice@example.test",
+                                                "X-Client-User-Role": "user"})
         assert download_no_creds.status_code == 403 and download_no_creds.json()["error"] == "forbidden"
 
 
@@ -293,8 +293,8 @@ def test_upload_upstream_500_maps_to_transfer_failed() -> None:
 
     with TestClient(build_app(_config(), transport=httpx.MockTransport(handler))) as client:
         failed = client.put("/mcp/knowledge/transfer/linkding/asset", params={"bookmark_id": "9"},
-                            headers={"Authorization": f"Bearer {AUTH}", "X-OpenWebUI-User-Email": "il@example.test",
-                                     "X-OpenWebUI-User-Role": "user", "Content-Type": "text/html"}, content=b"x")
+                            headers={"Authorization": f"Bearer {AUTH}", "X-Client-User-Email": "il@example.test",
+                                     "X-Client-User-Role": "user", "Content-Type": "text/html"}, content=b"x")
         assert failed.status_code == 502 and failed.json()["error"] == "transfer_failed"
 
 

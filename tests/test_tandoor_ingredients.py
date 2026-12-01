@@ -17,8 +17,8 @@ HOME = "/mcp/home"
 def _headers(email: str, role: str = "admin") -> dict[str, str]:
     return {
         "Authorization": "Bearer tandoor-test",
-        "X-OpenWebUI-User-Email": email,
-        "X-OpenWebUI-User-Role": role,
+        "X-Client-User-Email": email,
+        "X-Client-User-Role": role,
         "Accept": "application/json, text/event-stream",
         "Content-Type": "application/json",
     }

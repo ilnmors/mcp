@@ -23,18 +23,18 @@ AUTH_TOKEN = "bookstack-extended-token"
 
 IL_HEADERS = {
     "Authorization": f"Bearer {AUTH_TOKEN}",
-    "X-OpenWebUI-User-Email": "il@example.internal",
-    "X-OpenWebUI-User-Role": "admin",
+    "X-Client-User-Email": "il@example.internal",
+    "X-Client-User-Role": "admin",
 }
 ALICE_HEADERS = {
     "Authorization": f"Bearer {AUTH_TOKEN}",
-    "X-OpenWebUI-User-Email": "alice@example.internal",
-    "X-OpenWebUI-User-Role": "user",
+    "X-Client-User-Email": "alice@example.internal",
+    "X-Client-User-Role": "user",
 }
 GUEST_HEADERS = {
     "Authorization": f"Bearer {AUTH_TOKEN}",
-    "X-OpenWebUI-User-Email": "guest@example.internal",
-    "X-OpenWebUI-User-Role": "user",
+    "X-Client-User-Email": "guest@example.internal",
+    "X-Client-User-Role": "user",
 }
 
 PAYLOAD = bytes(range(256)) * 40
@@ -760,7 +760,7 @@ def test_permission_checks_and_identity(fx: Fixture) -> None:
     mismatch = fx.client.get(
         "/mcp/knowledge/transfer/bookstack/attachment",
         params={"id": "11"},
-        headers={**fx.keys["writer"], "X-OpenWebUI-User-Email": "mallory@example.internal"},
+        headers={**fx.keys["writer"], "X-Client-User-Email": "mallory@example.internal"},
     )
     assert mismatch.status_code == 403 and mismatch.json()["error"] == "identity_mismatch"
 

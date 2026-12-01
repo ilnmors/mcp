@@ -174,8 +174,8 @@ def _rpc(client: TestClient, payload: dict[str, Any], email: str = ALICE) -> dic
         "/mcp/pim",
         headers={
             "Authorization": f"Bearer {TOKEN}",
-            "x-openwebui-user-email": email,
-            "x-openwebui-user-role": "user",
+            "x-client-user-email": email,
+            "x-client-user-role": "user",
             "Accept": "application/json, text/event-stream",
             "Content-Type": "application/json",
         },

@@ -47,8 +47,8 @@ def _call(client, name, args, user="alice", error=False):
         "/mcp/home/",
         headers={
             "Authorization": "Bearer test",
-            "X-OpenWebUI-User-Email": f"{user}@example.internal",
-            "X-OpenWebUI-User-Role": "admin",
+            "X-Client-User-Email": f"{user}@example.internal",
+            "X-Client-User-Role": "admin",
             "Accept": "application/json, text/event-stream",
         },
         json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}},

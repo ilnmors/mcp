@@ -17,10 +17,10 @@ from ilnmors_mcp.config import AppConfig, ServerConfig
 from ilnmors_mcp.server import build_app
 
 AUTH = "oxicloud-extended-token"
-ALICE = {"Authorization": f"Bearer {AUTH}", "X-OpenWebUI-User-Email": "alice@example.internal",
-         "X-OpenWebUI-User-Role": "user"}
-BOB = {"Authorization": f"Bearer {AUTH}", "X-OpenWebUI-User-Email": "bob@example.internal",
-       "X-OpenWebUI-User-Role": "user"}
+ALICE = {"Authorization": f"Bearer {AUTH}", "X-Client-User-Email": "alice@example.internal",
+         "X-Client-User-Role": "user"}
+BOB = {"Authorization": f"Bearer {AUTH}", "X-Client-User-Email": "bob@example.internal",
+       "X-Client-User-Role": "user"}
 
 
 def _cfg():

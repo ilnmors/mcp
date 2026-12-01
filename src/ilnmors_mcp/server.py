@@ -228,22 +228,22 @@ class AuthAndUserContextMiddleware(BaseHTTPMiddleware):
             if key_record.kind == "bridge":
                 # Trusted-bridge keys behave like the legacy shared token: identity comes
                 # from forwarded headers, but a real forwarded email is mandatory.
-                email = (request.headers.get("x-openwebui-user-email") or "").strip().lower() or None
+                email = (request.headers.get("x-client-user-email") or "").strip().lower() or None
                 if email is None:
                     return JSONResponse(
                         {
                             "error": (
                                 "unauthorized: trusted-bridge keys require the forwarded "
-                                "X-OpenWebUI-User-Email header"
+                                "X-Client-User-Email header"
                             )
                         },
                         status_code=401,
                     )
                 user = RequestUser(
                     email=email,
-                    name=(request.headers.get("x-openwebui-user-name") or "").strip() or None,
-                    role=(request.headers.get("x-openwebui-user-role") or "").strip().lower() or "user",
-                    user_id=(request.headers.get("x-openwebui-user-id") or "").strip() or None,
+                    name=(request.headers.get("x-client-user-name") or "").strip() or None,
+                    role=(request.headers.get("x-client-user-role") or "").strip().lower() or "user",
+                    user_id=(request.headers.get("x-client-user-id") or "").strip() or None,
                     scopes=frozenset(key_record.scopes),
                     domains=frozenset(key_record.domains),
                     auth_via="api-key-bridge",
@@ -271,8 +271,8 @@ class AuthAndUserContextMiddleware(BaseHTTPMiddleware):
                 # present a valid issued key or the legacy token; never fail open.
                 return JSONResponse({"error": "unauthorized"}, status_code=401)
 
-            hdr_email = (request.headers.get("x-openwebui-user-email") or "").strip().lower() or None
-            hdr_role = (request.headers.get("x-openwebui-user-role") or "").strip().lower() or None
+            hdr_email = (request.headers.get("x-client-user-email") or "").strip().lower() or None
+            hdr_role = (request.headers.get("x-client-user-role") or "").strip().lower() or None
 
             if hdr_email is None and not self.cfg.server.require_user_header and self.cfg.server.default_user:
                 email = self.cfg.server.default_user
@@ -283,9 +283,9 @@ class AuthAndUserContextMiddleware(BaseHTTPMiddleware):
 
             user = RequestUser(
                 email=email,
-                name=(request.headers.get("x-openwebui-user-name") or "").strip() or None,
+                name=(request.headers.get("x-client-user-name") or "").strip() or None,
                 role=role,
-                user_id=(request.headers.get("x-openwebui-user-id") or "").strip() or None,
+                user_id=(request.headers.get("x-client-user-id") or "").strip() or None,
             )
 
         # Hard server-side boundary: /mcp/ops is strictly admin-only

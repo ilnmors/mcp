@@ -56,7 +56,7 @@ def require_user_email(require_header: bool = True) -> str:
         return user.email.strip().lower()
     if require_header:
         raise PermissionDeniedError(
-            "User identity header (X-OpenWebUI-User-Email) is missing; "
+            "User identity header (X-Client-User-Email) is missing; "
             "refusing access to personal service data."
         )
     raise PermissionDeniedError("No user email configured for this request.")
@@ -66,6 +66,6 @@ def require_admin() -> RequestUser:
     user = get_current_user()
     if not user.is_admin:
         raise PermissionDeniedError(
-            "Admin role (X-OpenWebUI-User-Role: admin) is required for /mcp/ops tools."
+            "Admin role (X-Client-User-Role: admin) is required for /mcp/ops tools."
         )
     return user

@@ -51,7 +51,7 @@ def companion(monkeypatch, tmp_path):
         return calls.connection_access
     async def connection_headers(connection, request, requested_user):
         calls.headers.append(connection)
-        return {"Authorization": "Bearer " + connection["key"], "X-OpenWebUI-User-Email": "wrong@example.test"}, {}
+        return {"Authorization": "Bearer " + connection["key"], "X-Client-User-Email": "wrong@example.test"}, {}
     async def emitter(event):
         calls.events.append(event)
     request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace()))
@@ -95,8 +95,8 @@ async def test_attachment_stream_roundtrip_metadata_and_download_files_event(com
         async def handle_async_request(self, request):
             assert request.url == "http://mcp.internal:8090/mcp/pim/files/docs/data.bin"
             assert request.headers["authorization"] == "Bearer bridge-test-secret"
-            assert request.headers["x-openwebui-user-email"] == "alice@example.test"
-            assert request.headers["x-openwebui-user-role"] == "user"
+            assert request.headers["x-client-user-email"] == "alice@example.test"
+            assert request.headers["x-client-user-role"] == "user"
             upstream.append(request.method)
             if request.method == "PUT":
                 assert request.headers["if-none-match"] == "*"
@@ -152,8 +152,8 @@ async def test_existing_matching_pim_connection_reuses_auth_but_actual_identity_
     companion.calls.connections = [{"type": "mcp", "url": "http://mcp.internal:8090/mcp/pim/", "auth_type": "bearer", "key": "existing-key", "config": {"enable": True}}]
     async def handler(request):
         assert request.headers["authorization"] == "Bearer existing-key"
-        assert request.headers["x-openwebui-user-email"] == "alice@example.test"
-        assert request.headers["x-openwebui-user-role"] == "user"
+        assert request.headers["x-client-user-email"] == "alice@example.test"
+        assert request.headers["x-client-user-role"] == "user"
         body = await request.aread()
         return httpx.Response(201, json={"ok": True, "bytes": len(body), "sha256": hashlib.sha256(body).hexdigest()})
     monkeypatch.setattr(companion.tools, "_client", lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler), follow_redirects=False))

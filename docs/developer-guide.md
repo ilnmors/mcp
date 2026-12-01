@@ -53,7 +53,7 @@ The mapping is encoded in two places that must agree: the `register(...)` calls 
 
 ```text
 MCP client (Open WebUI, Claude Code, ...)
-   |  POST /mcp/knowledge   (Authorization: Bearer <key>, optional X-OpenWebUI-User-* headers)
+   |  POST /mcp/knowledge   (Authorization: Bearer <key>, optional X-Client-User-* headers)
    v
 TrailingSlashNormalizeMiddleware      /mcp/knowledge -> /mcp/knowledge/ (avoids a 307)
    v
@@ -62,7 +62,7 @@ AuthAndUserContextMiddleware.dispatch
    |  2. key store configured: every bearer must be a stored record
    |        "ilak.<id>.<secret>" -> look up by key_id; any other value -> by imported_key_id
    |        check active + digest, check domain
-   |        kind=bridge   -> identity from X-OpenWebUI-User-* headers (email mandatory)
+   |        kind=bridge   -> identity from X-Client-User-* headers (email mandatory)
    |        kind=personal -> identity (owner, role) from the stored record; headers ignored
    |     no key store (local development): hmac.compare_digest with server.auth_token
    |  3. /mcp/ops requires user.is_admin
@@ -264,9 +264,11 @@ The rendered config is mounted at `/etc/mcp/config.yaml` and the internal root C
 | Type | Looks like | Identity comes from | Scopes/domains | `auth_via` |
 | --- | --- | --- | --- | --- |
 | Personal key | `ilak.<key_id>.<secret>` | The stored record: `owner` and `role` captured at issuance. Forwarded headers are ignored. | Stored on the record | `api-key-personal` |
-| Bridge key | `ilak.<key_id>.<secret>` | Forwarded `X-OpenWebUI-User-Email` (mandatory), `-Name`, `-Role`, `-Id` headers | Stored on the record | `api-key-bridge` |
+| Bridge key | `ilak.<key_id>.<secret>` | Forwarded `X-Client-User-Email` (mandatory), `-Name`, `-Role`, `-Id` headers | Stored on the record | `api-key-bridge` |
 | Imported key | any other stored value (for example the former shared Open WebUI token), record id `imported-<sha256 prefix>` | As for its kind (normally `bridge`) | Stored on the record | `api-key-bridge` |
 | Shared token (development only) | any string equal to `server.auth_token`, accepted only when no key store is configured | Forwarded headers (or `default_user` when `require_user_header` is `false`) | Full (`read`, `write`, all four domains) | `legacy` |
+
+Only the client-neutral `X-Client-User-*` identity headers are accepted. The former `X-OpenWebUI-User-*` headers are ignored; update trusted clients and the gateway together. The forwarded role defaults to `user` when omitted. Personal-key identity always comes from its stored record; raw file transfers additionally reject a conflicting `X-Client-User-Email`.
 
 Details:
 
@@ -301,7 +303,7 @@ An imported record behaves like any key: revoke it in the UI and the value stops
 5. The response contains `"key": "ilak...."` exactly once. Copy it immediately; the gateway cannot show it again.
 6. Revocation sets `revoked_at`. It takes effect on the next request because the middleware reads the record on every call.
 
-Bridge keys are for trusted proxies. Open WebUI authenticates with one bridge key and forwards each real user's identity in the `X-OpenWebUI-User-*` headers; the gateway then uses that user's own stored credentials. Never give a bridge key to an end user or agent.
+Bridge keys are for trusted proxies. Each client authenticates with one bridge key and forwards each real user's identity in the `X-Client-User-*` headers; the gateway then uses that user's own stored credentials. Never give a bridge key to an end user or agent.
 
 ### 3.4 Storing per-service credentials in the UI
 
@@ -823,8 +825,8 @@ from ilnmors_mcp.server import build_app
 
 HEADERS = {
     "Authorization": "Bearer test-token",
-    "X-OpenWebUI-User-Email": "il@example.internal",
-    "X-OpenWebUI-User-Role": "user",
+    "X-Client-User-Email": "il@example.internal",
+    "X-Client-User-Role": "user",
     "Accept": "application/json, text/event-stream",
 }
 
@@ -969,7 +971,7 @@ PUT  /mcp/<domain>/transfer/<service>/<kind>?<params>    upload, needs write sco
 
 `routes(cfg)` in `transfers.py` returns the single Starlette `Route("/mcp/{domain}/transfer/{service}/{kind}", ...)`, mounted in `build_mcp_app` before the `Mount("/mcp/<domain>")` entries. The order of checks in `_handle_transfer`:
 
-1. Identity mismatch: a personal key plus a forwarded `X-OpenWebUI-User-Email` that differs from the key owner returns `403 identity_mismatch`.
+1. Identity mismatch: a personal key plus a forwarded `X-Client-User-Email` that differs from the key owner returns `403 identity_mismatch`.
 2. Domain and scope: the key must include the domain, and PUT needs `write` (GET needs `read` or `write`) else `403 forbidden`.
 3. Registration lookup: `404 not_found` when no handler is registered for that `(service, kind)` in that domain.
 4. Upload only: bad media type `400 invalid_content_type`; not in the allow-list `415 unsupported_media_type`; declared `Content-Length` above the limit or not numeric `413 invalid_or_excessive_length`; streamed bytes above the limit `413 payload_too_large`; length differs from the header `400 length_mismatch`. The body is spooled to a temporary file first, so the handler only runs on a fully validated, known-length body.
@@ -1062,7 +1064,7 @@ Tests never touch a real service. `build_mcp_app` and `build_app` (an alias) acc
 - Record `request.method`, `request.url.path`, `request.url.query`, `request.headers["authorization"]`, `request.content` and assert on them (`RecordedCall` in `tests/test_readur.py`).
 - Answer by path and method; return `httpx.Response(200, json=...)`, or `404`/`409` to test error mapping.
 - To prove no upstream call happens (validation, scope failures), use a handler that raises, such as `_no_http` in `tests/test_compact_catalog.py`.
-- Authentication in tests: either `ServerConfig(auth_token=...)` with `X-OpenWebUI-User-*` headers (legacy path), or a `MemoryAccessKeyStore` plus `_issue_into(...)` from `tests/test_access_keys.py` to create a personal or bridge key record, then pass `access_key_store=` to `build_app`.
+- Authentication in tests: either `ServerConfig(auth_token=...)` with `X-Client-User-*` headers (legacy path), or a `MemoryAccessKeyStore` plus `_issue_into(...)` from `tests/test_access_keys.py` to create a personal or bridge key record, then pass `access_key_store=` to `build_app`.
 - `TestClient(app)` must be used as a context manager so the FastMCP session managers start (lifespan).
 - Transfer tests spin up the registry with fake handlers (`tests/test_transfers.py`) and call `transfers.clear()` first.
 
@@ -1277,7 +1279,7 @@ Reading server logs is a sensitive operation in your workspace rules when other 
 | `homelab-home` | `/mcp/home` |
 | `homelab-ops` | `/mcp/ops` |
 
-To give Open WebUI a newly issued bridge key instead: sign into the UI as an admin, issue a `bridge` key with the domains and scopes you want Open WebUI to have (`write` only if users should be able to change data), store it with your encrypted secrets workflow as `secrets.mcp.openwebui_api_key` (never in plain text in Git or here), re-run the Open WebUI play, then revoke the imported record. Open WebUI must forward the user headers (`X-OpenWebUI-User-Email` and role); a bridge request without the email header is refused with 401.
+To give Open WebUI a newly issued bridge key instead: sign into the UI as an admin, issue a `bridge` key with the domains and scopes you want Open WebUI to have (`write` only if users should be able to change data), store it with your encrypted secrets workflow as `secrets.mcp.openwebui_api_key` (never in plain text in Git or here), re-run the Open WebUI play, then revoke the imported record. Open WebUI must forward the user headers (`X-Client-User-Email` and role); a bridge request without the email header is refused with 401.
 
 **Claude Code and other MCP clients.** Port 8090 is internal to the app VM, so a client outside it needs an SSH tunnel. Issue a **personal** key in the UI (choose only the domains and scopes the client needs; `write` only when required), then:
 
@@ -1304,7 +1306,7 @@ Start every investigation with the two cheapest facts: `curl -s http://127.0.0.1
 | Symptom | Likely cause | How to diagnose and fix |
 | --- | --- | --- |
 | HTTP 401 `{"error":"unauthorized"}` on any `/mcp/...` call | Wrong, revoked or expired key; or a value that was never issued or imported (with a key store, `auth_token` alone is not accepted) | Check the key prefix (`ilak.<id>.`), look at the key's status in the UI list (revoked/expiry), confirm you used the `Authorization: Bearer <key>` header. Import an existing value with `ilnmors-mcp-import-key`. |
-| HTTP 401 `trusted-bridge keys require the forwarded X-OpenWebUI-User-Email header` | Bridge key used without identity headers | Bridge keys are for Open WebUI. Use a personal key for agents, or make the proxy forward `X-OpenWebUI-User-Email`. |
+| HTTP 401 `trusted-bridge keys require the forwarded X-Client-User-Email header` | Bridge key used without identity headers | Bridge keys are for Open WebUI. Use a personal key for agents, or make the proxy forward `X-Client-User-Email`. |
 | HTTP 403 `the '<domain>' endpoint is not in this access key's domain scope` | Key issued without that domain | Issue a new key with the domain (domains cannot be edited). |
 | HTTP 403 `forbidden: admin role required for /mcp/ops` | Caller is not admin. For personal keys the role was captured at issuance | Issue the key while signed in as a member of `oidc.admin_groups`; after role changes revoke and reissue. |
 | Tool result `error: "forbidden"`, `terminal: true`, "scopes do not permit" | Read-only key calling a write tool | Issue a key with `write` scope, only when writes are intended. |

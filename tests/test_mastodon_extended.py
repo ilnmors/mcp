@@ -17,9 +17,9 @@ from ilnmors_mcp.server import build_app
 from test_access_keys import _issue_into
 
 AUTH = "mastodon-extended-token"
-IL = {"Authorization": f"Bearer {AUTH}", "X-OpenWebUI-User-Email": "il@example.internal", "X-OpenWebUI-User-Role": "admin"}
-ALICE = {"Authorization": f"Bearer {AUTH}", "X-OpenWebUI-User-Email": "alice@example.internal", "X-OpenWebUI-User-Role": "user"}
-BOB = {"Authorization": f"Bearer {AUTH}", "X-OpenWebUI-User-Email": "bob@example.internal", "X-OpenWebUI-User-Role": "user"}
+IL = {"Authorization": f"Bearer {AUTH}", "X-Client-User-Email": "il@example.internal", "X-Client-User-Role": "admin"}
+ALICE = {"Authorization": f"Bearer {AUTH}", "X-Client-User-Email": "alice@example.internal", "X-Client-User-Role": "user"}
+BOB = {"Authorization": f"Bearer {AUTH}", "X-Client-User-Email": "bob@example.internal", "X-Client-User-Role": "user"}
 
 
 def _config() -> AppConfig:

@@ -162,7 +162,7 @@ def test_scope_domain_and_unknown_kind_checks(app):
 def test_identity_mismatch_refuses_foreign_forwarded_user(app):
     ns = app
     response = ns.client.get(URL, params={"id": "obj-1"},
-                             headers={**ns.keys["writer"], "X-OpenWebUI-User-Email": "mallory@test"})
+                             headers={**ns.keys["writer"], "X-Client-User-Email": "mallory@test"})
     assert response.status_code == 403 and response.json() == {"ok": False, "error": "identity_mismatch"}
     assert ns.seen == {}
 

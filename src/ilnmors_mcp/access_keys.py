@@ -8,8 +8,8 @@ returned exactly once at creation time.
 Identity (owner/role), domain scope and read/write scopes live exclusively on
 the stored record, so MCP callers can never self-escalate through forwarded
 headers. Personal keys authenticate as the stored owner; trusted-bridge keys
-(admin-issued, for shared OpenWebUI) derive identity from forwarded
-X-OpenWebUI headers but require a real forwarded email.
+(admin-issued, for trusted clients) derive identity from forwarded
+X-Client-User-* headers but require a real forwarded email.
 
 The principal/scopes model is deliberately kept simple so a future OAuth
 resource-server layer can reuse it.

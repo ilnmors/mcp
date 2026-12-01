@@ -194,8 +194,8 @@ def test_forwarded_identity_headers_are_optional_and_env_backed(monkeypatch):
     headers = file_client._credentials("k", None, None)
     assert headers == {
         "Authorization": "Bearer k",
-        "X-OpenWebUI-User-Email": "user@example.test",
-        "X-OpenWebUI-User-Role": "user",
+        "X-Client-User-Email": "user@example.test",
+        "X-Client-User-Role": "user",
     }
 
 

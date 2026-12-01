@@ -22,8 +22,8 @@ AUTH = "tandoor-extended-token"
 def _headers(email: str) -> dict[str, str]:
     return {
         "Authorization": f"Bearer {AUTH}",
-        "X-OpenWebUI-User-Email": email,
-        "X-OpenWebUI-User-Role": "admin",
+        "X-Client-User-Email": email,
+        "X-Client-User-Role": "admin",
         "Accept": "application/json, text/event-stream",
         "Content-Type": "application/json",
     }
@@ -364,8 +364,8 @@ def test_recipe_image_upload_upstream_errors() -> None:
     with TestClient(build_app(config, transport=httpx.MockTransport(handler))) as client:
         alice = {
             "Authorization": f"Bearer {AUTH}",
-            "X-OpenWebUI-User-Email": "alice@example.internal",
-            "X-OpenWebUI-User-Role": "admin",
+            "X-Client-User-Email": "alice@example.internal",
+            "X-Client-User-Role": "admin",
             "Content-Type": "image/jpeg",
         }
         rejected = client.put(f"{HOME}/transfer/tandoor/recipe_image", params={"recipe_id": "77"}, headers=alice, content=b"bad")

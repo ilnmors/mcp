@@ -126,8 +126,8 @@ def test_healthz_and_auth_and_admin_guard() -> None:
             "/mcp/ops/",
             {
                 "Authorization": "Bearer shared-mcp-secret",
-                "X-OpenWebUI-User-Email": "alice@example.internal",
-                "X-OpenWebUI-User-Role": "user",
+                "X-Client-User-Email": "alice@example.internal",
+                "X-Client-User-Role": "user",
             },
             {"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
         )
@@ -138,23 +138,23 @@ def test_admin_user_and_user_user_full_isolation() -> None:
     app = build_app(_make_cfg(), transport=httpx.MockTransport(_mock_handler))
     il_headers = {
         "Authorization": "Bearer shared-mcp-secret",
-        "X-OpenWebUI-User-Email": "il@example.internal",
-        "X-OpenWebUI-User-Role": "admin",
+        "X-Client-User-Email": "il@example.internal",
+        "X-Client-User-Role": "admin",
     }
     alice_headers = {
         "Authorization": "Bearer shared-mcp-secret",
-        "X-OpenWebUI-User-Email": "alice@example.internal",
-        "X-OpenWebUI-User-Role": "user",
+        "X-Client-User-Email": "alice@example.internal",
+        "X-Client-User-Role": "user",
     }
     bob_headers = {
         "Authorization": "Bearer shared-mcp-secret",
-        "X-OpenWebUI-User-Email": "bob@example.internal",
-        "X-OpenWebUI-User-Role": "user",
+        "X-Client-User-Email": "bob@example.internal",
+        "X-Client-User-Role": "user",
     }
     unmapped_headers = {
         "Authorization": "Bearer shared-mcp-secret",
-        "X-OpenWebUI-User-Email": "guest@example.internal",
-        "X-OpenWebUI-User-Role": "user",
+        "X-Client-User-Email": "guest@example.internal",
+        "X-Client-User-Role": "user",
     }
 
     with TestClient(app) as client:

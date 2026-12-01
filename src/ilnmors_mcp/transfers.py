@@ -341,7 +341,7 @@ async def _handle_transfer(cfg: AppConfig, request: Request) -> Response:
     domain = request.path_params["domain"]
     service = request.path_params["service"]
     kind = request.path_params["kind"]
-    forwarded = (request.headers.get("x-openwebui-user-email") or "").strip().lower()
+    forwarded = (request.headers.get("x-client-user-email") or "").strip().lower()
     if user.auth_via == "api-key-personal" and forwarded and forwarded != user.email:
         # Refuse companion transfers into a different personal key owner's storage.
         return _error("identity_mismatch", 403)

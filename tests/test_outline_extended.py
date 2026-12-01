@@ -31,10 +31,10 @@ MARKDOWN = "# Title\n\n" + ("0123456789" * 1000)
 
 IL = {
     "Authorization": f"Bearer {AUTH_TOKEN}",
-    "X-OpenWebUI-User-Email": "il@example.internal",
-    "X-OpenWebUI-User-Role": "user",
+    "X-Client-User-Email": "il@example.internal",
+    "X-Client-User-Role": "user",
 }
-GUEST = {**IL, "X-OpenWebUI-User-Email": "guest@example.internal"}
+GUEST = {**IL, "X-Client-User-Email": "guest@example.internal"}
 
 
 @dataclass

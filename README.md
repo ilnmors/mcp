@@ -25,7 +25,7 @@ Unified, read/write homelab MCP (Model Context Protocol, Streamable HTTP) gatewa
                                             ▼
                                        PostgreSQL (mcp_db.user_credentials, verify-full TLS)
                                             ▲
-[Open WebUI]    ──(Internal VM)────▶  :8090 Internal MCP (/mcp/*, Bearer bridge key + X-OpenWebUI-User-*)
+[Open WebUI]    ──(Internal VM)────▶  :8090 Internal MCP (/mcp/*, Bearer bridge key + X-Client-User-*)
                                             │
                             (requesting user's decrypted per-app API key)
                                             ▼
