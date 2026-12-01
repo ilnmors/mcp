@@ -127,7 +127,7 @@ Use `HealthCmd=ilnmors-mcp-healthcheck` in Quadlet. The quote-free installed com
 ## Container Build
 
 ```sh
-podman build -t ilnmors-mcp:0.4.1 -f Containerfile .
+podman build -t ilnmors-mcp:0.4.2 -f Containerfile .
 ```
 
 ## License

@@ -1,6 +1,6 @@
 # ilnmors-mcp developer guide
 
-This guide is for the owner of the gateway. It explains how the code is organised, how a request travels through it, and how to extend, test, release and deploy it without any assistant. Every path, function name, config key, command and route below was checked against the repository (`projects/mcp`) and, for deployment, against the Ansible repository (`repository/ansible`) at version 0.4.1.
+This guide is for the owner of the gateway. It explains how the code is organised, how a request travels through it, and how to extend, test, release and deploy it without any assistant. Every path, function name, config key, command and route below was checked against the repository (`projects/mcp`) and, for deployment, against the Ansible repository (`repository/ansible`) at version 0.4.2.
 
 Conventions used in this guide:
 
@@ -1147,7 +1147,7 @@ CMD ["ilnmors-mcp"]
 ```
 
 ```sh
-podman build -t ilnmors-mcp:0.4.1 -f Containerfile .
+podman build -t ilnmors-mcp:0.4.2 -f Containerfile .
 ```
 
 `.containerignore` excludes `tests`, `.venv`, `.git`, local configs and key files. Static assets are included because `pyproject.toml` lists `static/*.css`, `static/*.js` and `static/*.svg` as package data.
@@ -1165,7 +1165,7 @@ So a deployment installs whatever is at the tag on GitHub. Local uncommitted cha
 
 ### 9.3 Versioning and tagging
 
-The version lives in two places that must match: `pyproject.toml` (`version = "0.4.1"`) and `src/ilnmors_mcp/__init__.py` (`__version__ = "0.4.1"`). `/healthz` reports `__version__`.
+The version lives in two places that must match: `pyproject.toml` (`version = "0.4.2"`) and `src/ilnmors_mcp/__init__.py` (`__version__ = "0.4.2"`). `/healthz` reports `__version__`.
 
 Release steps (commit and push only when you decide to; each Git state change is your explicit action):
 
@@ -1178,7 +1178,7 @@ git tag v0.3.1
 git push origin main v0.3.1
 ```
 
-Existing tags are `v0.2.2`, `v0.2.3`, `v0.3.0`, `v0.4.0`, `v0.4.1`. The Ansible build downloads `https://github.com/ilnmors/mcp/archive/refs/tags/<tag>.tar.gz`, so the tag must exist remotely before you deploy. Branch name `main` is an assumption; use your actual branch.
+Existing tags are `v0.2.2`, `v0.2.3`, `v0.3.0`, `v0.4.0`, `v0.4.1`, `v0.4.2`. The Ansible build downloads `https://github.com/ilnmors/mcp/archive/refs/tags/<tag>.tar.gz`, so the tag must exist remotely before you deploy. Branch name `main` is an assumption; use your actual branch.
 
 ### 9.4 `releases.yaml` fields used by Ansible (infra repo)
 
@@ -1188,14 +1188,14 @@ File: `ansible/inventory/group_vars/repository/releases.yaml`, entry `containers
     mcp:
       name: "mcp"
       repository: "docker.io/library/python"
-      tag: "0.4.1"
+      tag: "0.4.2"
       build:
         status: true
         base:
           tag: "3.13-slim"
         source:
           repository: "https://github.com/ilnmors/mcp"
-          tag: "v0.4.1"
+          tag: "v0.4.2"
 ```
 
 | Field | Used for |
@@ -1348,6 +1348,7 @@ A good debugging loop for a single tool: reproduce with `curl` against `/mcp/<do
 | `docs/agent-usage.md` | The model-facing usage contract, search indexing and names; source of truth is `src/ilnmors_mcp/usage.py`. |
 | `docs/release-v0.4.0.md` | Changes in 0.4.0 (tool renames, new Readur adapter, tool counts). |
 | `docs/release-v0.4.1.md` | Changes in 0.4.1 (stored keys only with a database, key import). |
+| `docs/release-v0.4.2.md` | Changes in 0.4.2 (X-Client-User identity headers only). |
 | `docs/release-v0.3.0.md` | The 0.3.0 release notes. |
 | `README.md` | Project overview, architecture diagram, security boundaries, quick start. |
 | `config.example.yaml` | Annotated configuration example. |

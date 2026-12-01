@@ -1,4 +1,4 @@
-# Tool catalog (0.4.1)
+# Tool catalog (0.4.2)
 
 Generated from registered MCP tools/list schemas with all services configured. Registration does not mean live deployment or complete upstream API coverage. API-key scopes may hide tools. All ops tools require an administrator.
 
