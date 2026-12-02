@@ -119,7 +119,7 @@ func NewServer(opts Options) *Server {
 		opts.Config = config.DefaultAppConfig()
 	}
 	if opts.Version == "" {
-		opts.Version = "0.4.2"
+		opts.Version = "0.5.0"
 	}
 	if opts.MaxRequestBytes <= 0 {
 		opts.MaxRequestBytes = DefaultMaxRequestBytes
