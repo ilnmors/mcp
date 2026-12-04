@@ -416,12 +416,24 @@ func TestAccessKeyIdentityAndScopesOverHTTP(t *testing.T) {
 	bridgeHeaders := map[string]string{"Authorization": "Bearer " + bridge}
 	rpc(t, server.Client(), server.URL, "/mcp/pim", "tools/list", map[string]any{}, bridgeHeaders, 401)
 	bridgeHeaders["X-Client-User-Email"] = " BOB@EXAMPLE.TEST "
+	// Bob has no access key of his own yet: no recorded role, so the bridge cannot act for him.
+	rpc(t, server.Client(), server.URL, "/mcp/pim", "tools/list", map[string]any{}, bridgeHeaders, 403)
+	bobKey := issueTestKey(t, f.keys, "bob@example.test", accesskeys.KindPersonal, "user", []string{"pim"}, []string{"read"})
 	text = callTool(t, server, "/mcp/pim", "service_read", map[string]any{"tool_name": "kaneo_workspaces_list", "arguments": map[string]any{}}, bridgeHeaders, false)
 	if !strings.Contains(text, "workspace-for-bob-api-key") {
 		t.Fatalf("bridge did not use normalized forwarded identity: %s", text)
 	}
 	rpc(t, server.Client(), server.URL, "/mcp/ops", "tools/list", map[string]any{}, bridgeHeaders, 403)
+	// A forwarded admin role that the stored account does not have is refused everywhere.
 	bridgeHeaders["X-Client-User-Role"] = "admin"
+	rpc(t, server.Client(), server.URL, "/mcp/ops", "tools/list", map[string]any{}, bridgeHeaders, 403)
+	rpc(t, server.Client(), server.URL, "/mcp/pim", "tools/list", map[string]any{}, bridgeHeaders, 403)
+	// After Bob's role changes in LDAP he issues a new key; the newest active key carries the account's role.
+	bobID, _, _ := accesskeys.SplitPresentedKey(bobKey)
+	if _, err := f.keys.Revoke(context.Background(), bobID); err != nil {
+		t.Fatal(err)
+	}
+	issueTestKey(t, f.keys, "bob@example.test", accesskeys.KindPersonal, "admins", []string{"pim"}, []string{"read"})
 	rpc(t, server.Client(), server.URL, "/mcp/ops", "tools/list", map[string]any{}, bridgeHeaders, 200)
 	id, _, _ := accesskeys.SplitPresentedKey(personal)
 	if _, err := f.keys.Revoke(context.Background(), id); err != nil {

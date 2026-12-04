@@ -210,6 +210,20 @@ func issue(t *testing.T, ks *accesskeys.MemoryAccessKeyStore, kind string, scope
 	}
 	return presented
 }
+
+// issueFor records an active personal key for owner with the role its OIDC session had.
+func issueFor(t *testing.T, ks *accesskeys.MemoryAccessKeyStore, owner, role string) {
+	t.Helper()
+	_, id, prefix, digest, err := accesskeys.GenerateAccessKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := accesskeys.AccessKeyRecord{KeyID: id, Prefix: prefix, KeyDigest: digest, Owner: owner, Kind: "personal", Role: role, Scopes: []string{"read"}, Domains: []string{"pim"}, CreatedAt: time.Now()}
+	if err := ks.Create(context.Background(), rec); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestAuthenticationAndIdentity(t *testing.T) {
 	cfg := config.DefaultAppConfig()
 	token := "shared-secret"
@@ -249,14 +263,39 @@ func TestAuthenticationAndIdentity(t *testing.T) {
 	if w := request(s, "/mcp/pim", ping, map[string]string{"Authorization": "Bearer " + bridge}); w.Code != 401 {
 		t.Fatal(w.Code)
 	}
+	// A bridge client forwards the signed-in user; the gateway accepts only an account with an active access key,
+	// and only with the role recorded on that key at issuance.
 	headers["Authorization"] = "Bearer " + bridge
-	if w := request(s, "/mcp/ops", ping, headers); w.Code != 200 {
-		t.Fatal(w.Code)
+	if w := request(s, "/mcp/pim", ping, headers); w.Code != 403 {
+		t.Fatal("unknown account", w.Code)
 	}
+	issueFor(t, ks, "attacker@example.com", "user")
+	issueFor(t, ks, "admin@example.com", "admins")
+	for _, path := range []string{"/mcp/ops", "/mcp/pim"} {
+		if w := request(s, path, ping, headers); w.Code != 403 {
+			t.Fatal("raised role", path, w.Code)
+		}
+	}
+	headers["X-Client-User-Role"] = "user"
 	w = request(s, "/mcp/pim", call, headers)
 	who = decode(t, w)["result"].(map[string]any)["structuredContent"].(map[string]any)
-	if who["email"] != "attacker@example.com" || who["via"] != "api-key-bridge" {
+	if who["email"] != "attacker@example.com" || who["role"] != "user" || who["via"] != "api-key-bridge" {
 		t.Fatal(who)
+	}
+	if w := request(s, "/mcp/ops", ping, headers); w.Code != 403 {
+		t.Fatal("user on ops", w.Code)
+	}
+	admin := map[string]string{"Authorization": "Bearer " + bridge, "X-Client-User-Email": "admin@example.com", "X-Client-User-Role": "admin"}
+	if w := request(s, "/mcp/ops", ping, admin); w.Code != 200 {
+		t.Fatal("admin", w.Code)
+	}
+	admin["X-Client-User-Role"] = "user"
+	if w := request(s, "/mcp/ops", ping, admin); w.Code != 403 {
+		t.Fatal("admin forwarded as user", w.Code)
+	}
+	delete(admin, "X-Client-User-Role")
+	if w := request(s, "/mcp/ops", ping, admin); w.Code != 200 {
+		t.Fatal("stored role without a header", w.Code)
 	}
 	id, _, _ := accesskeys.SplitPresentedKey(personal)
 	_, _ = ks.Revoke(context.Background(), id)

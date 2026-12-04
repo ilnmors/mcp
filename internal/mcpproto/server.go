@@ -216,6 +216,19 @@ func (s *Server) authenticate(r *http.Request, domain string) (RequestUser, int)
 				return u, 401
 			}
 			forwardedIdentity(&u, r)
+			// The forwarded role must be the account's own: the role recorded on the account's access keys when it
+			// issued them through the UI (OIDC/LDAP session). An account without a key, or a different role, is refused.
+			stored, known, err := s.accountRole(r.Context(), u.Email)
+			if err != nil {
+				return u, 503
+			}
+			if !known {
+				return u, 403
+			}
+			if strings.TrimSpace(r.Header.Get("X-Client-User-Role")) != "" && roleName(u.Role) != stored {
+				return u, 403
+			}
+			u.Role = stored
 			u.AuthVia = AuthViaAPIKeyBridge
 		} else if rec.Kind == accesskeys.KindPersonal {
 			u.Email = rec.Owner
@@ -243,6 +256,35 @@ func (s *Server) authenticate(r *http.Request, domain string) (RequestUser, int)
 		return u, 403
 	}
 	return u, 0
+}
+
+// accountRole is the role an account holds in the gateway: the role recorded on its newest active access key,
+// captured from its OIDC/LDAP session at issuance. ok is false when the account has no active key.
+func (s *Server) accountRole(ctx context.Context, email string) (role string, ok bool, err error) {
+	keys, err := s.opts.AccessKeyStore.ListForOwner(ctx, email)
+	if err != nil {
+		return "", false, err
+	}
+	var newest *accesskeys.AccessKeyRecord
+	for i := range keys {
+		if keys[i].IsActive() && (newest == nil || keys[i].CreatedAt.After(newest.CreatedAt)) {
+			newest = &keys[i]
+		}
+	}
+	if newest == nil {
+		return "", false, nil
+	}
+	return roleName(newest.Role), true, nil
+}
+
+// roleName folds role spellings to what they grant: "admin" for admin and admins, else "user".
+func roleName(role string) string {
+	switch strings.ToLower(strings.TrimSpace(role)) {
+	case "admin", "admins":
+		return "admin"
+	default:
+		return "user"
+	}
 }
 
 func forwardedIdentity(u *RequestUser, r *http.Request) {
