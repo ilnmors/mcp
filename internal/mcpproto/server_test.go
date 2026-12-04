@@ -289,9 +289,13 @@ func TestAuthenticationAndIdentity(t *testing.T) {
 	if w := request(s, "/mcp/ops", ping, admin); w.Code != 200 {
 		t.Fatal("admin", w.Code)
 	}
+	// An admin account may call as a user: it passes with user rights, so /mcp/ops stays closed.
 	admin["X-Client-User-Role"] = "user"
+	if w := request(s, "/mcp/pim", ping, admin); w.Code != 200 {
+		t.Fatal("admin forwarded as user on pim", w.Code)
+	}
 	if w := request(s, "/mcp/ops", ping, admin); w.Code != 403 {
-		t.Fatal("admin forwarded as user", w.Code)
+		t.Fatal("admin forwarded as user on ops", w.Code)
 	}
 	delete(admin, "X-Client-User-Role")
 	if w := request(s, "/mcp/ops", ping, admin); w.Code != 200 {

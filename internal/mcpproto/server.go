@@ -216,8 +216,8 @@ func (s *Server) authenticate(r *http.Request, domain string) (RequestUser, int)
 				return u, 401
 			}
 			forwardedIdentity(&u, r)
-			// The forwarded role must be the account's own: the role recorded on the account's access keys when it
-			// issued them through the UI (OIDC/LDAP session). An account without a key, or a different role, is refused.
+			// The forwarded role may not exceed the account's own: the role recorded on the account's access keys when it
+			// issued them through the UI (OIDC/LDAP session). An account without a key, or a raised role, is refused.
 			stored, known, err := s.accountRole(r.Context(), u.Email)
 			if err != nil {
 				return u, 503
@@ -225,10 +225,16 @@ func (s *Server) authenticate(r *http.Request, domain string) (RequestUser, int)
 			if !known {
 				return u, 403
 			}
-			if strings.TrimSpace(r.Header.Get("X-Client-User-Role")) != "" && roleName(u.Role) != stored {
+			// A client may call with less than the account holds (an admin acting as user), never with more.
+			forwarded := strings.TrimSpace(r.Header.Get("X-Client-User-Role")) != ""
+			if forwarded && roleName(u.Role) == "admin" && stored != "admin" {
 				return u, 403
 			}
-			u.Role = stored
+			if !forwarded || roleName(u.Role) == "admin" {
+				u.Role = stored
+			} else {
+				u.Role = "user"
+			}
 			u.AuthVia = AuthViaAPIKeyBridge
 		} else if rec.Kind == accesskeys.KindPersonal {
 			u.Email = rec.Owner
