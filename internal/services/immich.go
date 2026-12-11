@@ -2051,7 +2051,7 @@ func RegisterImmichTransfers(registry *transfers.TransferRegistry, cfg *config.A
 	}); err != nil {
 		return err
 	}
-	return registry.Register(transfers.TransferKind{
+	if err := registry.Register(transfers.TransferKind{
 		Service: "immich", Kind: "thumbnail", Domain: "knowledge",
 		Download: func(ctx context.Context, in transfers.DownloadRequest) (*transfers.DownloadResponse, error) {
 			assetID, err := immichCleanID(in.Params["asset_id"], "asset_id")
@@ -2070,6 +2070,18 @@ func RegisterImmichTransfers(registry *transfers.TransferRegistry, cfg *config.A
 				target += "&edited=true"
 			}
 			return streamMedia(ctx, in, target)
+		},
+	}); err != nil {
+		return err
+	}
+	return registry.Register(transfers.TransferKind{
+		Service: "immich", Kind: "person_thumbnail", Domain: "knowledge",
+		Download: func(ctx context.Context, in transfers.DownloadRequest) (*transfers.DownloadResponse, error) {
+			personID, err := immichCleanID(in.Params["person_id"], "person_id")
+			if err != nil {
+				return nil, err
+			}
+			return streamMedia(ctx, in, "/api/people/"+url.PathEscape(personID)+"/thumbnail")
 		},
 	})
 }
