@@ -712,3 +712,134 @@ func TestServeGracefulShutdownDrainsActiveRequest(t *testing.T) {
 		t.Fatal("serve did not complete after draining request")
 	}
 }
+
+func TestPublicMCPCheckConfigValidation(t *testing.T) {
+	t.Setenv("ILNMORS_MCP_SECRET_KEY", testMasterSecret)
+	t.Setenv("ILNMORS_MCP_OIDC_CLIENT_SECRET", "test-only-oidc-secret")
+	t.Setenv("ILNMORS_MCP_AUTH_TOKEN", "test-only-shared-token")
+
+	t.Run("valid-true", func(t *testing.T) {
+		t.Setenv("ILNMORS_MCP_PUBLIC_MCP_ENABLED", "true")
+		var out, errs bytes.Buffer
+		if code := run(context.Background(), []string{"--config", "../../config.example.yaml", "--check-config"}, &out, &errs); code != 0 {
+			t.Fatalf("exit %d: %s\n%s", code, errs.String(), out.String())
+		}
+		var summary map[string]any
+		if err := json.Unmarshal(out.Bytes(), &summary); err != nil {
+			t.Fatal(err)
+		}
+		if summary["public_mcp_enabled"] != true {
+			t.Fatalf("public_mcp_enabled = %v; want true", summary["public_mcp_enabled"])
+		}
+	})
+
+	t.Run("invalid-value-fails", func(t *testing.T) {
+		t.Setenv("ILNMORS_MCP_PUBLIC_MCP_ENABLED", "maybe")
+		var out, errs bytes.Buffer
+		if code := run(context.Background(), []string{"--config", "../../config.example.yaml", "--check-config"}, &out, &errs); code != 1 {
+			t.Fatalf("exit %d, want 1: %s %s", code, out.String(), errs.String())
+		}
+	})
+
+	t.Run("requires-ui-port", func(t *testing.T) {
+		t.Setenv("ILNMORS_MCP_PUBLIC_MCP_ENABLED", "true")
+		t.Setenv("ILNMORS_MCP_UI_PORT", "")
+		path := filepath.Join(t.TempDir(), "config.yaml")
+		if err := os.WriteFile(path, []byte("server:\n  port: 8090\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		var out, errs bytes.Buffer
+		if code := run(context.Background(), []string{"--config", path, "--check-config"}, &out, &errs); code != 1 {
+			t.Fatalf("exit %d, want 1: %s %s", code, out.String(), errs.String())
+		}
+	})
+}
+
+func TestPublicMCPListenerPolicy(t *testing.T) {
+	f := newStackFixture(t)
+	personalKey := issueTestKey(t, f.keys, "alice@example.test", accesskeys.KindPersonal, "user", []string{"pim"}, []string{"read", "write"})
+	bridgeKey := issueTestKey(t, f.keys, "alice@example.test", accesskeys.KindBridge, "admin", []string{"pim", "ops"}, []string{"read", "write"})
+
+	initParams := map[string]any{
+		"protocolVersion": mcpproto.ProtocolVersion,
+		"capabilities":    map[string]any{},
+		"clientInfo":      map[string]any{"name": "test", "version": "1.0"},
+	}
+
+	t.Run("disabled-by-default", func(t *testing.T) {
+		_, public := f.handlers(t, true, f.keys)
+		pubSrv := httptest.NewServer(public)
+		defer pubSrv.Close()
+		req, err := http.NewRequest(http.MethodPost, pubSrv.URL+"/mcp/pim", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+personalKey)
+		resp, err := pubSrv.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusNotFound {
+			t.Fatalf("POST /mcp/pim when disabled = %d; want 404", resp.StatusCode)
+		}
+	})
+
+	t.Run("enabled-personal-only", func(t *testing.T) {
+		internal, public, err := buildHandlersWithPublicMCP(f.cfg, f.creds, f.keys, f.upstream.Client(), true, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		intSrv := httptest.NewServer(internal)
+		defer intSrv.Close()
+		pubSrv := httptest.NewServer(public)
+		defer pubSrv.Close()
+
+		// Personal key works on public listener without any identity headers.
+		rpc(t, pubSrv.Client(), pubSrv.URL, "/mcp/pim", "initialize", initParams, map[string]string{"Authorization": "Bearer " + personalKey}, http.StatusOK)
+
+		// Bridge key is refused on public listener even with valid forwarded headers.
+		rpc(t, pubSrv.Client(), pubSrv.URL, "/mcp/pim", "initialize", initParams, map[string]string{
+			"Authorization":       "Bearer " + bridgeKey,
+			"X-Client-User-Email": "alice@example.test",
+			"X-Client-User-Role":  "admin",
+		}, http.StatusForbidden)
+
+		// Bridge key continues working on the internal listener.
+		rpc(t, intSrv.Client(), intSrv.URL, "/mcp/pim", "initialize", initParams, map[string]string{
+			"Authorization":       "Bearer " + bridgeKey,
+			"X-Client-User-Email": "alice@example.test",
+			"X-Client-User-Role":  "admin",
+		}, http.StatusOK)
+
+		// Public transfer routes ignore spoofed X-Client-User-* headers and use the personal key owner.
+		for _, urlPath := range []string{"/mcp/pim/transfer/oxicloud/file?path=roundtrip.txt", "/mcp/pim/files/roundtrip.txt"} {
+			req, err := http.NewRequest(http.MethodGet, pubSrv.URL+urlPath, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Authorization", "Bearer "+personalKey)
+			req.Header.Set("X-Client-User-Email", "bob@example.test")
+			resp, err := pubSrv.Client().Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, _ := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusOK || string(body) != "raw download bytes" {
+				t.Fatalf("GET %s = %d %q; want 200 raw download bytes", urlPath, resp.StatusCode, string(body))
+			}
+		}
+
+		// Public UI routes continue working normally.
+		resp, err := pubSrv.Client().Get(pubSrv.URL + "/")
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET / = %d; want 200", resp.StatusCode)
+		}
+	})
+}

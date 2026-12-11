@@ -186,7 +186,7 @@ func (s *Server) RegisterTool(domain string, tool Tool) error {
 	return nil
 }
 
-func (s *Server) authenticate(r *http.Request, domain string) (RequestUser, int) {
+func (s *Server) authenticate(r *http.Request, domain string, personalOnly bool) (RequestUser, int) {
 	cfg := s.opts.Config
 	bearer := ""
 	auth := r.Header.Get("Authorization")
@@ -194,6 +194,9 @@ func (s *Server) authenticate(r *http.Request, domain string) (RequestUser, int)
 		bearer = strings.TrimSpace(auth[7:])
 	}
 	u := DefaultUser()
+	if personalOnly && s.opts.AccessKeyStore == nil {
+		return u, 401
+	}
 	if s.opts.AccessKeyStore != nil {
 		if bearer == "" {
 			return u, 401
@@ -211,6 +214,9 @@ func (s *Server) authenticate(r *http.Request, domain string) (RequestUser, int)
 		u.KeyID = rec.KeyID
 		u.KeyKind = rec.Kind
 		if rec.Kind == accesskeys.KindBridge {
+			if personalOnly {
+				return u, 403
+			}
 			u.Email = strings.ToLower(strings.TrimSpace(r.Header.Get("X-Client-User-Email")))
 			if u.Email == "" {
 				return u, 401
@@ -369,6 +375,19 @@ func accepted(header, media string) bool {
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	s.serveHTTP(w, r, false)
+}
+
+// PublicHandler returns an HTTP handler bound to the same tool catalog and
+// transfer registry, but enforcing personal access keys only (bridge keys and
+// legacy static-token fallback are always refused).
+func (s *Server) PublicHandler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.serveHTTP(w, r, true)
+	})
+}
+
+func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request, personalOnly bool) {
 	if !s.validOrigin(r) {
 		writeJSON(w, 403, map[string]string{"error": "forbidden origin"})
 		return
@@ -406,7 +425,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	user, status := s.authenticate(r, domain)
+	user, status := s.authenticate(r, domain, personalOnly)
 	if status != 0 {
 		writeJSON(w, status, map[string]string{"error": http.StatusText(status)})
 		return

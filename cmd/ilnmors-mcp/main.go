@@ -75,9 +75,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(err)
 	}
-	validation := validateConfig(cfg)
+	publicMCP, publicMCPErr := publicMCPEnabled()
+	validation := errors.Join(validateConfig(cfg), publicMCPErr, validatePublicMCP(cfg, publicMCP))
 	if *check {
-		if err := json.NewEncoder(stdout).Encode(configSummary(cfg, validation)); err != nil {
+		if err := json.NewEncoder(stdout).Encode(configSummary(cfg, validation, publicMCP)); err != nil {
 			return fail(err)
 		}
 		if validation != nil {
@@ -124,13 +125,16 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 	defer client.CloseIdleConnections()
 	compact := compactTools()
-	mcp, public, err := buildHandlers(cfg, creds, keys, client, compact)
+	mcp, public, err := buildHandlersWithPublicMCP(cfg, creds, keys, client, compact, publicMCP)
 	if err != nil {
 		return fail(err)
 	}
 	fmt.Fprintf(stdout, "MCP listening on %s\n", address(cfg.Server.Host, cfg.Server.Port))
 	if public != nil {
 		fmt.Fprintf(stdout, "Web UI listening on %s\n", address(cfg.Server.EffectiveUIHost(), *cfg.Server.UIPort))
+		if publicMCP {
+			fmt.Fprintf(stdout, "Public MCP enabled on %s (/mcp/*, personal keys only)\n", address(cfg.Server.EffectiveUIHost(), *cfg.Server.UIPort))
+		}
 	}
 	if err := serve(ctx, cfg, mcp, public); err != nil {
 		return fail(err)
@@ -151,6 +155,28 @@ func compactTools() bool {
 		return true
 	}
 	return false
+}
+
+func publicMCPEnabled() (bool, error) {
+	raw := strings.TrimSpace(os.Getenv("ILNMORS_MCP_PUBLIC_MCP_ENABLED"))
+	switch strings.ToLower(raw) {
+	case "", "0", "false", "no":
+		return false, nil
+	case "1", "true", "yes":
+		return true, nil
+	default:
+		return false, fmt.Errorf("ILNMORS_MCP_PUBLIC_MCP_ENABLED must be a boolean (true/false), got %q", raw)
+	}
+}
+
+func validatePublicMCP(cfg *config.AppConfig, publicMCP bool) error {
+	if !publicMCP {
+		return nil
+	}
+	if cfg.Server.UIPort == nil {
+		return errors.New("ILNMORS_MCP_PUBLIC_MCP_ENABLED requires server.ui_port")
+	}
+	return nil
 }
 
 func validateConfig(cfg *config.AppConfig) error {
@@ -185,7 +211,7 @@ func validateConfig(cfg *config.AppConfig) error {
 }
 
 // configSummary never includes credentials, secret values or database DSNs.
-func configSummary(cfg *config.AppConfig, validation error) map[string]any {
+func configSummary(cfg *config.AppConfig, validation error, publicMCP bool) map[string]any {
 	endpoints := make(map[string][]string)
 	for _, domain := range domains {
 		cat := catalog.NewCatalog()
@@ -216,7 +242,7 @@ func configSummary(cfg *config.AppConfig, validation error) map[string]any {
 	if !cfg.Database.IsConfigured() && value(cfg.Server.AuthToken) == "" {
 		warnings = append(warnings, "server.auth_token is unset; MCP endpoints have no bearer auth")
 	}
-	return map[string]any{"valid": validation == nil, "bind": address(cfg.Server.Host, cfg.Server.Port), "ui_bind": uiBind, "storage_mode": mode, "auth_mode": authMode, "bearer_auth_enabled": cfg.Database.IsConfigured() || value(cfg.Server.AuthToken) != "", "oidc_enabled": cfg.Oidc.IsConfigured(), "secret_key_valid": len([]byte(value(cfg.Server.SecretKey))) >= crypto.MinSecretKeyBytes, "endpoints": endpoints, "warnings": warnings}
+	return map[string]any{"valid": validation == nil, "bind": address(cfg.Server.Host, cfg.Server.Port), "ui_bind": uiBind, "public_mcp_enabled": publicMCP, "storage_mode": mode, "auth_mode": authMode, "bearer_auth_enabled": cfg.Database.IsConfigured() || value(cfg.Server.AuthToken) != "", "oidc_enabled": cfg.Oidc.IsConfigured(), "secret_key_valid": len([]byte(value(cfg.Server.SecretKey))) >= crypto.MinSecretKeyBytes, "endpoints": endpoints, "warnings": warnings}
 }
 
 func databasePoolConfig(db config.DatabaseConfig) (*pgxpool.Config, error) {
@@ -243,6 +269,13 @@ func databasePoolConfig(db config.DatabaseConfig) (*pgxpool.Config, error) {
 }
 
 func buildHandlers(cfg *config.AppConfig, creds store.CredentialStore, keys accesskeys.AccessKeyStore, client *http.Client, compact bool) (http.Handler, http.Handler, error) {
+	return buildHandlersWithPublicMCP(cfg, creds, keys, client, compact, false)
+}
+
+func buildHandlersWithPublicMCP(cfg *config.AppConfig, creds store.CredentialStore, keys accesskeys.AccessKeyStore, client *http.Client, compact bool, publicMCP bool) (http.Handler, http.Handler, error) {
+	if publicMCP && (cfg.Server.UIPort == nil || keys == nil) {
+		return nil, nil, errors.New("public MCP requires server.ui_port and an access key store")
+	}
 	if creds != nil {
 		cfg = cfg.WithStore(creds)
 	}
@@ -288,22 +321,7 @@ func buildHandlers(cfg *config.AppConfig, creds store.CredentialStore, keys acce
 			}
 		}
 	}
-	// Translate the legacy OxiCloud file path to the shared authenticated registry.
-	mcp := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasPrefix(r.URL.Path, "/mcp/pim/files/") {
-			clone := r.Clone(r.Context())
-			u := *r.URL
-			params := u.Query()
-			params.Set("path", strings.TrimPrefix(u.Path, "/mcp/pim/files/"))
-			u.Path = "/mcp/pim/transfer/oxicloud/file"
-			u.RawPath = ""
-			u.RawQuery = params.Encode()
-			clone.URL = &u
-			server.ServeHTTP(w, clone)
-			return
-		}
-		server.ServeHTTP(w, r)
-	})
+	mcp := newMCPHandler(server, false)
 	var public http.Handler
 	if cfg.Server.UIPort != nil {
 		ring, err := crypto.NewKeyRing(value(cfg.Server.SecretKey))
@@ -319,8 +337,44 @@ func buildHandlers(cfg *config.AppConfig, creds store.CredentialStore, keys acce
 		if err != nil {
 			return nil, nil, err
 		}
+		if publicMCP {
+			publicMCPHandler := newMCPHandler(server.PublicHandler(), true)
+			uiHandler := public
+			public = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasPrefix(r.URL.Path, "/mcp/") {
+					publicMCPHandler.ServeHTTP(w, r)
+					return
+				}
+				uiHandler.ServeHTTP(w, r)
+			})
+		}
 	}
 	return mcp, public, nil
+}
+
+func newMCPHandler(target http.Handler, stripForwardedHeaders bool) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		req := r
+		if stripForwardedHeaders {
+			req = r.Clone(r.Context())
+			for _, name := range []string{"X-Client-User-Email", "X-Client-User-Role", "X-Client-User-Name", "X-Client-User-Id", "X-Client-User-Jwt"} {
+				req.Header.Del(name)
+			}
+		}
+		if strings.HasPrefix(req.URL.Path, "/mcp/pim/files/") {
+			if req == r {
+				req = r.Clone(r.Context())
+			}
+			u := *req.URL
+			params := u.Query()
+			params.Set("path", strings.TrimPrefix(u.Path, "/mcp/pim/files/"))
+			u.Path = "/mcp/pim/transfer/oxicloud/file"
+			u.RawPath = ""
+			u.RawQuery = params.Encode()
+			req.URL = &u
+		}
+		target.ServeHTTP(w, req)
+	})
 }
 
 func registerTool(server *mcpproto.Server, domain string, def catalog.ToolDef) error {
